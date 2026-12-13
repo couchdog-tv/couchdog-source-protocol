@@ -13,11 +13,23 @@
         "couchdog": {
           "type": "object",
           "properties": {
+            "instance": {
+              "type": "string",
+              "minLength": 1
+            },
             "address": {
-              "type": "string"
+              "type": "string",
+              "format": "uri",
+              "pattern": "^https?://"
+            },
+            "certificate": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$",
+              "description": "SHA-256 of Couchdog's certificate, when its address is HTTPS"
             }
           },
           "required": [
+            "instance",
             "address"
           ]
         },
@@ -31,7 +43,8 @@
             "type": "object",
             "properties": {
               "key": {
-                "type": "string"
+                "type": "string",
+                "pattern": "^[a-z0-9-]+$"
               },
               "sourceId": {
                 "type": "string",
@@ -45,7 +58,8 @@
               "key",
               "sourceId"
             ]
-          }
+          },
+          "minItems": 1
         },
         "space": {
           "type": "object",
@@ -60,7 +74,8 @@
             "roots": {
               "type": "array",
               "items": {
-                "type": "string"
+                "type": "string",
+                "minLength": 1
               },
               "minItems": 1
             }
@@ -86,36 +101,40 @@
           "type": "string",
           "minLength": 32
         },
-        "stream": {
-          "type": "string",
-          "minLength": 1
-        },
-        "roots": {
+        "sources": {
           "type": "array",
           "items": {
             "type": "object",
             "properties": {
               "key": {
-                "type": "string"
+                "type": "string",
+                "pattern": "^[a-z0-9-]+$"
+              },
+              "stream": {
+                "type": "string",
+                "minLength": 1
               },
               "roots": {
                 "type": "array",
                 "items": {
-                  "type": "string"
-                }
+                  "type": "string",
+                  "minLength": 1
+                },
+                "minItems": 1
               }
             },
             "required": [
               "key",
+              "stream",
               "roots"
             ]
-          }
+          },
+          "minItems": 1
         }
       },
       "required": [
         "token",
-        "stream",
-        "roots"
+        "sources"
       ]
     }
   }

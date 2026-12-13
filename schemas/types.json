@@ -5,14 +5,29 @@
   "$defs": {
     "Ids": {
       "type": "object",
-      "description": "Catalogue name to the title's id there. At least one; TMDB's never required.",
+      "description": "A catalogue's name to the title's id there; at least one. TMDB's is never required.",
+      "minProperties": 1,
       "propertyNames": {
         "pattern": "^[a-z0-9]+$"
       },
-      "additionalProperties": {
-        "type": "string"
+      "properties": {
+        "tmdb": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*$"
+        },
+        "tvdb": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*$"
+        },
+        "imdb": {
+          "type": "string",
+          "pattern": "^tt[0-9]+$"
+        }
       },
-      "minProperties": 1
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 1
+      }
     },
     "Kind": {
       "type": "string",
@@ -55,10 +70,12 @@
       "type": "object",
       "properties": {
         "key": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         },
         "label": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         },
         "secret": {
           "type": "boolean"
@@ -76,103 +93,49 @@
       "type": "object",
       "properties": {
         "name": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         },
         "year": {
-          "anyOf": [
-            {
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "type": "integer"
         },
         "overview": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "type": "string"
         },
         "rating": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "type": "string"
         },
         "network": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "type": "string"
         },
         "runtimeMinutes": {
-          "anyOf": [
-            {
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "type": "integer",
+          "minimum": 0
         },
         "released": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "type": "string",
+          "format": "date"
         },
         "firstAired": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "type": "string",
+          "format": "date"
         },
         "genres": {
           "type": "array",
           "items": {
-            "type": "string"
+            "type": "string",
+            "minLength": 1
           }
         },
         "poster": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https?://"
         },
         "backdrop": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https?://"
         }
       },
       "required": [
@@ -183,54 +146,23 @@
       "type": "object",
       "properties": {
         "name": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "type": "string"
         },
         "overview": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "type": "string"
         },
         "still": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https?://"
         },
         "airDate": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "type": "string",
+          "format": "date"
         },
         "runtimeMinutes": {
-          "anyOf": [
-            {
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "type": "integer",
+          "minimum": 0
         }
       },
       "required": []
@@ -283,35 +215,17 @@
           "$ref": "types.json#/$defs/Ids"
         },
         "path": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "type": "string",
+          "minLength": 1
         },
         "file": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "type": "string",
+          "minLength": 1
         },
         "fileAddedAt": {
-          "anyOf": [
-            {
-              "type": "string",
-              "format": "date-time"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "type": "string",
+          "format": "date-time",
+          "pattern": "Z$"
         },
         "wanted": {
           "type": "boolean"
@@ -337,39 +251,27 @@
           }
         },
         "addedAt": {
-          "anyOf": [
-            {
-              "type": "string",
-              "format": "date-time"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "type": "string",
+          "format": "date-time",
+          "pattern": "Z$"
         },
         "description": {
           "$ref": "types.json#/$defs/Description"
         },
         "quality": {
-          "anyOf": [
-            {
-              "type": "object",
-              "properties": {
-                "id": {
-                  "type": "integer"
-                },
-                "name": {
-                  "type": "string"
-                }
-              },
-              "required": [
-                "id",
-                "name"
-              ]
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "integer"
             },
-            {
-              "type": "null"
+            "name": {
+              "type": "string",
+              "minLength": 1
             }
+          },
+          "required": [
+            "id",
+            "name"
           ]
         }
       },
@@ -405,46 +307,20 @@
           "type": "boolean"
         },
         "file": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "type": "string",
+          "minLength": 1
         },
         "fileId": {
-          "anyOf": [
-            {
-              "type": "integer",
-              "minimum": 1
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "type": "integer",
+          "minimum": 1
         },
         "fileAddedAt": {
-          "anyOf": [
-            {
-              "type": "string",
-              "format": "date-time"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "type": "string",
+          "format": "date-time",
+          "pattern": "Z$"
         },
         "ids": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Ids"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "types.json#/$defs/Ids"
         },
         "description": {
           "$ref": "types.json#/$defs/EpisodeDescription"
@@ -459,6 +335,30 @@
         "description"
       ]
     },
+    "EpisodeNumber": {
+      "type": "object",
+      "properties": {
+        "season": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "number": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "season",
+        "number"
+      ]
+    },
     "Import": {
       "type": "object",
       "properties": {
@@ -467,60 +367,26 @@
           "minimum": 1
         },
         "name": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "type": "string"
         },
         "year": {
-          "anyOf": [
-            {
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "type": "integer"
         },
         "ids": {
-          "anyOf": [
-            {
-              "$ref": "types.json#/$defs/Ids"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "types.json#/$defs/Ids"
         },
         "season": {
-          "anyOf": [
-            {
-              "type": "integer",
-              "minimum": 0
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "type": "integer",
+          "minimum": 0
         },
         "number": {
-          "anyOf": [
-            {
-              "type": "integer",
-              "minimum": 0
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "type": "integer",
+          "minimum": 0
         },
         "at": {
           "type": "string",
-          "format": "date-time"
+          "format": "date-time",
+          "pattern": "Z$"
         }
       },
       "required": [
@@ -536,40 +402,20 @@
           "minimum": 1
         },
         "season": {
-          "anyOf": [
-            {
-              "type": "integer",
-              "minimum": 0
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "type": "integer",
+          "minimum": 0
         },
         "number": {
-          "anyOf": [
-            {
-              "type": "integer",
-              "minimum": 0
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "type": "integer",
+          "minimum": 0
         },
         "name": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "type": "string"
         },
         "at": {
           "type": "string",
-          "format": "date-time"
+          "format": "date-time",
+          "pattern": "Z$"
         }
       },
       "required": [
@@ -585,22 +431,16 @@
           "minimum": 1
         },
         "path": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         },
         "sizeBytes": {
           "type": "integer",
           "minimum": 0
         },
         "season": {
-          "anyOf": [
-            {
-              "type": "integer",
-              "minimum": 0
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "type": "integer",
+          "minimum": 0
         },
         "numbers": {
           "type": "array",
@@ -616,42 +456,39 @@
         "sizeBytes"
       ]
     },
-    "EpisodeNumber": {
+    "Found": {
       "type": "object",
       "properties": {
-        "season": {
-          "type": "integer",
-          "minimum": 0
+        "ids": {
+          "$ref": "types.json#/$defs/Ids"
         },
-        "number": {
-          "type": "integer",
-          "minimum": 0
-        },
-        "id": {
-          "anyOf": [
-            {
-              "type": "integer",
-              "minimum": 1
-            },
-            {
-              "type": "null"
-            }
-          ]
+        "kind": {
+          "$ref": "types.json#/$defs/Kind"
         },
         "name": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "type": "string",
+          "minLength": 1
+        },
+        "year": {
+          "type": "integer"
+        },
+        "overview": {
+          "type": "string"
+        },
+        "poster": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https?://"
+        },
+        "title": {
+          "type": "integer",
+          "minimum": 1
         }
       },
       "required": [
-        "season",
-        "number"
+        "ids",
+        "kind",
+        "name"
       ]
     },
     "DownloadState": {
@@ -688,24 +525,12 @@
           }
         },
         "name": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "type": "string"
         },
         "poster": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https?://"
         }
       },
       "required": [
@@ -719,121 +544,56 @@
           "$ref": "types.json#/$defs/DownloadRef"
         },
         "name": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         },
         "state": {
           "$ref": "types.json#/$defs/DownloadState"
         },
         "poster": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https?://"
         },
         "sizeBytes": {
-          "anyOf": [
-            {
-              "type": "integer",
-              "minimum": 0
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "type": "integer",
+          "minimum": 0
         },
         "leftBytes": {
-          "anyOf": [
-            {
-              "type": "integer",
-              "minimum": 0
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "type": "integer",
+          "minimum": 0
         },
         "secondsLeft": {
-          "anyOf": [
-            {
-              "type": "integer",
-              "minimum": 0
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "type": "integer",
+          "minimum": 0
         },
         "progress": {
-          "anyOf": [
-            {
-              "type": "number",
-              "minimum": 0,
-              "maximum": 1
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
         },
         "retrying": {
           "type": "boolean"
         },
         "episodesOnDisk": {
-          "anyOf": [
-            {
-              "type": "integer",
-              "minimum": 0
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "type": "integer",
+          "minimum": 0
         },
         "episodesTotal": {
-          "anyOf": [
-            {
-              "type": "integer",
-              "minimum": 0
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "type": "integer",
+          "minimum": 0
         },
         "problem": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "type": "string",
+          "minLength": 1
         },
         "lastSearchedAt": {
-          "anyOf": [
-            {
-              "type": "string",
-              "format": "date-time"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "type": "string",
+          "format": "date-time",
+          "pattern": "Z$"
         },
         "ids": {
-          "anyOf": [
-            {
-              "$ref": "types.json#/$defs/Ids"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "types.json#/$defs/Ids"
         }
       },
       "required": [
@@ -846,7 +606,8 @@
       "type": "object",
       "properties": {
         "said": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         },
         "details": {}
       },
@@ -861,21 +622,27 @@
           "type": "string",
           "enum": [
             "bad_request",
+            "unknown_source",
             "unauthorized",
+            "wrong_code",
+            "forbidden",
             "not_found",
             "cannot",
+            "idempotency_conflict",
+            "in_progress",
+            "cannot_adopt",
+            "path_mismatch",
+            "unknown_stream",
+            "gone",
+            "code_expired",
+            "too_many",
+            "unsupported",
             "not_ready"
           ]
         },
         "said": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "type": "string",
+          "minLength": 1
         }
       },
       "required": [

@@ -1,19 +1,21 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/jacobtabak/couchdog-source-protocol/schemas/v1/events.json",
-  "title": "Events, a source to Couchdog",
+  "title": "Events, from a source to Couchdog",
   "$defs": {
-    "Batch": {
+    "EventBatch": {
       "type": "object",
       "properties": {
         "stream": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         },
         "events": {
           "type": "array",
           "items": {
             "$ref": "#/$defs/Event"
-          }
+          },
+          "maxItems": 100
         }
       },
       "required": [
@@ -21,7 +23,7 @@
         "events"
       ]
     },
-    "Answer": {
+    "EventAnswer": {
       "type": "object",
       "properties": {
         "taken": {
@@ -44,7 +46,8 @@
             },
             "at": {
               "type": "string",
-              "format": "date-time"
+              "format": "date-time",
+              "pattern": "Z$"
             },
             "type": {
               "const": "imported"
@@ -76,7 +79,8 @@
             },
             "at": {
               "type": "string",
-              "format": "date-time"
+              "format": "date-time",
+              "pattern": "Z$"
             },
             "type": {
               "const": "stuck"
@@ -92,34 +96,16 @@
               }
             },
             "item": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "type": "integer",
+              "minimum": 1
             },
             "problem": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "type": "string",
+              "minLength": 1
             },
             "name": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "type": "string",
+              "minLength": 1
             }
           },
           "required": [
@@ -138,21 +124,15 @@
             },
             "at": {
               "type": "string",
-              "format": "date-time"
+              "format": "date-time",
+              "pattern": "Z$"
             },
             "type": {
               "const": "changed"
             },
             "title": {
-              "anyOf": [
-                {
-                  "type": "integer",
-                  "minimum": 1
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "type": "integer",
+              "minimum": 1
             }
           },
           "required": [
@@ -170,7 +150,8 @@
             },
             "at": {
               "type": "string",
-              "format": "date-time"
+              "format": "date-time",
+              "pattern": "Z$"
             },
             "type": {
               "const": "files_gone"
@@ -178,7 +159,8 @@
             "paths": {
               "type": "array",
               "items": {
-                "type": "string"
+                "type": "string",
+                "minLength": 1
               },
               "minItems": 1
             }
@@ -199,29 +181,32 @@
             },
             "at": {
               "type": "string",
-              "format": "date-time"
+              "format": "date-time",
+              "pattern": "Z$"
             },
             "type": {
               "const": "files_renamed"
             },
             "renames": {
               "type": "array",
-              "minItems": 1,
               "items": {
                 "type": "object",
                 "properties": {
                   "from": {
-                    "type": "string"
+                    "type": "string",
+                    "minLength": 1
                   },
                   "to": {
-                    "type": "string"
+                    "type": "string",
+                    "minLength": 1
                   }
                 },
                 "required": [
                   "from",
                   "to"
                 ]
-              }
+              },
+              "minItems": 1
             }
           },
           "required": [
@@ -240,29 +225,32 @@
             },
             "at": {
               "type": "string",
-              "format": "date-time"
+              "format": "date-time",
+              "pattern": "Z$"
             },
             "type": {
               "const": "files_replaced"
             },
             "replacements": {
               "type": "array",
-              "minItems": 1,
               "items": {
                 "type": "object",
                 "properties": {
                   "from": {
-                    "type": "string"
+                    "type": "string",
+                    "minLength": 1
                   },
                   "to": {
-                    "type": "string"
+                    "type": "string",
+                    "minLength": 1
                   }
                 },
                 "required": [
                   "from",
                   "to"
                 ]
-              }
+              },
+              "minItems": 1
             }
           },
           "required": [
@@ -281,9 +269,12 @@
             },
             "at": {
               "type": "string",
-              "format": "date-time"
+              "format": "date-time",
+              "pattern": "Z$"
             },
             "type": {
+              "type": "string",
+              "pattern": "^[a-z_]+$",
               "not": {
                 "enum": [
                   "imported",
@@ -301,7 +292,7 @@
             "at",
             "type"
           ],
-          "description": "A type added later: kept for its number, otherwise ignored."
+          "description": "A type from a later revision: taken for its number, otherwise ignored."
         }
       ]
     }
