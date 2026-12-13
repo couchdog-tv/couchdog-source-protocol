@@ -1,8 +1,9 @@
 # Couchdog source protocol
 
-How Couchdog talks to a **source**: anything that can bring a title to a household, such as a pack that fetches
-files into the library or a service that already has the title. Couchdog knows sources only through this protocol.
-It never asks which program is behind one: it goes by what the source says it can do.
+How Couchdog talks to **connectors**. A connector is a program at its own address that gives Couchdog one or more
+**sources**: anything that can bring a title to a household, such as one that brings files into the library or a
+service that already has the title. Couchdog knows sources only through this protocol, and never asks which program is
+behind one: it goes by what the source says it can do.
 
 This repository holds:
 - `SPEC.md`: the protocol, version 1.

@@ -1,4 +1,4 @@
-{"$schema":"handshake.json","protocol":[1],"instance":"9f3c1e0a-4b7d-4c1e-9a55-0d2f6e8b1c34","name":"Example pack",
+{"$schema":"handshake.json","protocol":[1],"instance":"9f3c1e0a-4b7d-4c1e-9a55-0d2f6e8b1c34","name":"Example connector",
  "sources":[
   {"key":"shows","kind":"show","name":"Shows","speed":"later","gives":"library_file",
    "pieces":["downloads","searches_again","chooses_episodes","follows_tvdb"],

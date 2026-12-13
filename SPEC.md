@@ -4,8 +4,8 @@ A **source** brings titles (shows, films) to a household running Couchdog. Couch
 keeps and to ask it for things; the source sends Couchdog events when something changes. Couchdog never asks which
 program a source is: it goes by what the source says it can do.
 
-Words: **Couchdog** is the household's server. A **pack** is one program at one address, holding one or more
-**sources** (a pack can be a show source and a film source). Every message is JSON (UTF-8); its shape is in
+Words: **Couchdog** is the household's server. A **connector** is one program at one address, holding one or more
+**sources** (a connector can be a show source and a film source). Every message is JSON (UTF-8); its shape is in
 `schemas/`, and `examples/` has one of each.
 
 ## 1. Reading and writing JSON
@@ -18,14 +18,14 @@ Words: **Couchdog** is the household's server. A **pack** is one program at one 
 
 ## 2. The handshake
 
-`GET /couchdog/source` on the pack, never versioned and needing no token: the first thing Couchdog asks, and how a
-pack is recognised on the network. Answer: `schemas/handshake.json`.
+`GET /couchdog/source` on the connector, never versioned and needing no token: the first thing Couchdog asks, and how a
+connector is recognised on the network. Answer: `schemas/handshake.json`.
 
 ```json
 {
   "protocol": [1],
   "instance": "9f3c1e0a-4b7d-4c1e-9a55-0d2f6e8b1c34",
-  "name": "Example pack",
+  "name": "Example connector",
   "sources": [
     { "key": "shows", "kind": "show", "name": "Shows", "speed": "later", "gives": "library_file",
       "pieces": ["downloads", "searches_again"], "setup": [] }
@@ -33,15 +33,15 @@ pack is recognised on the network. Answer: `schemas/handshake.json`.
 }
 ```
 
-- `instance`: made once when the pack is installed and kept for good. Installed again, it's a new one.
-- Each source's `key` is unique within the pack and never changes.
+- `instance`: made once when the connector is installed and kept for good. Installed again, it's a new one.
+- Each source's `key` is unique within the connector and never changes.
 - `pieces` are what the source can do beyond the core (§6). Couchdog uses a piece only when it's listed.
 - `setup` lists what the source needs from the household, each field `{key, label, secret, optional}`. A secret is
   never shown again once entered.
 
 ## 3. Versions
 
-- `protocol` lists every major version the pack speaks. Couchdog uses the highest one both speak, under
+- `protocol` lists every major version the connector speaks. Couchdog uses the highest one both speak, under
   `/couchdog/v<n>/`.
 - **A new major** is for a change that breaks a reader: a field changing meaning, or something required going.
 - **Everything else is additive and needs no version**: a new optional field, a new piece, a new enum value, a new
@@ -65,29 +65,29 @@ pack is recognised on the network. Answer: `schemas/handshake.json`.
 
 ## 5. Pairing
 
-A pack is paired with one Couchdog at a time per pairing; a pack may be paired with several (a test server and the
+A connector is paired with one Couchdog at a time per pairing; a connector may be paired with several (a test server and the
 household's), each pairing apart.
 
-1. The pack shows a **6-digit code** (its log, its own page), valid for 10 minutes.
-2. Someone enters it in Couchdog with the pack's address. Couchdog calls `POST /couchdog/pair` on the pack
-   (`schemas/pairing.json`): the code, Couchdog's address, the token the pack is to send events with, the `SourceId`
+1. The connector shows a **6-digit code** (its log, its own page), valid for 10 minutes.
+2. Someone enters it in Couchdog with the connector's address. Couchdog calls `POST /couchdog/pair` on the connector
+   (`schemas/pairing.json`): the code, Couchdog's address, the token the connector is to send events with, the `SourceId`
    it gives each source (and whether a source **adopts** an id Couchdog already had), and its **path space**.
-3. The pack answers with the token Couchdog is to call it with, a **stream id** for the events of this pairing, and
+3. The connector answers with the token Couchdog is to call it with, a **stream id** for the events of this pairing, and
    its root folders in Couchdog's path space.
 
 Rules:
-- **Tokens** are sent as `Authorization: Bearer <token>`. One pair per pairing. The pack refuses any call for a
+- **Tokens** are sent as `Authorization: Bearer <token>`. One pair per pairing. The connector refuses any call for a
   `SourceId` its token wasn't paired for, and Couchdog refuses events for one.
-- **Adopting** an id: the pack accepts only when its source keeps the same ids the old one did (it's pointed at the
+- **Adopting** an id: the connector accepts only when its source keeps the same ids the old one did (it's pointed at the
   same program and library), else refuses with `cannot_adopt`.
 - **Path space**: Couchdog names the space every path is in (`library`: its own folders; `media_server`: the paths
-  its media server lists) and its root folders there. The pack maps its own paths into that space. Each root folder
-  the pack answers with must be inside one Couchdog named, else Couchdog ends the pairing and says which folder
+  its media server lists) and its root folders there. The connector maps its own paths into that space. Each root folder
+  the connector answers with must be inside one Couchdog named, else Couchdog ends the pairing and says which folder
   didn't match.
 - **Transport**: on the same machine or the containers' own network, plain HTTP is allowed. Across a LAN, HTTPS:
-  Couchdog keeps the pack's certificate from pairing and refuses any other (the pack's certificate is usually
+  Couchdog keeps the connector's certificate from pairing and refuses any other (the connector's certificate is usually
   self-signed). Over a tailnet, either. Nothing in this protocol is meant to be reachable from the internet.
-- `DELETE /couchdog/pair` (with the pairing's token) unpairs: the pack forgets the tokens and that stream.
+- `DELETE /couchdog/pair` (with the pairing's token) unpairs: the connector forgets the tokens and that stream.
 
 ## 6. Calls from Couchdog to a source
 
@@ -162,13 +162,13 @@ person where it helps.
 [Event]}` in the order they happened. Answer: `{taken: <n>}`, the last sequence number Couchdog has taken in that
 stream.
 
-- **A stream belongs to one pairing.** Sequence numbers start at 1 and rise by one per event, never reused. The pack
+- **A stream belongs to one pairing.** Sequence numbers start at 1 and rise by one per event, never reused. The connector
   keeps a counter and a log per pairing.
-- **The pack resends everything after `taken`, in order, until it's taken.** Couchdog acknowledges and skips anything
+- **The connector resends everything after `taken`, in order, until it's taken.** Couchdog acknowledges and skips anything
   at or below what it has taken, so a repeat does nothing and nothing arrives out of order.
-- **The pack keeps each stream's events for 7 days**, readable with `GET events?stream=&after=`. Couchdog reads it as
+- **The connector keeps each stream's events for 7 days**, readable with `GET events?stream=&after=`. Couchdog reads it as
   it starts, and on a gap.
-- **A new stream** (a new pairing, an adopted id, a pack that lost its data) starts at 1. Couchdog catches up with
+- **A new stream** (a new pairing, an adopted id, a connector that lost its data) starts at 1. Couchdog catches up with
   `GET imports?since=` from its last event, or from when the pairing started.
 
 Events (`schemas/events.json`), each `{seq, at, type, ...}`:
@@ -187,6 +187,6 @@ Paths are in the pairing's path space (§5).
 ## 8. Health
 
 `GET health` → `{state, said?, eventsSent?}`: `fine`, `problems` (with `said`: its own words for each, "the
-provider refused the password"), or `unknown`. `eventsSent` is the last number the pack has written in each of its
+provider refused the password"), or `unknown`. `eventsSent` is the last number the connector has written in each of its
 streams (by stream id), so Couchdog can tell when events it hasn't taken are waiting. Couchdog adds `not_answering` itself when the source
 doesn't answer within 5 s.
