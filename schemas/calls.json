@@ -1,0 +1,232 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/jacobtabak/couchdog-source-protocol/schemas/v1/calls.json",
+  "title": "Bodies of the core calls",
+  "$defs": {
+    "GetRequest": {
+      "type": "object",
+      "properties": {
+        "ids": {
+          "$ref": "types.json#/$defs/Ids"
+        },
+        "seasons": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "episode": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "shown": {
+          "anyOf": [
+            {
+              "$ref": "types.json#/$defs/EpisodeDescription"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "ids"
+      ]
+    },
+    "GetAnswer": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "episodes": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "claim": {
+          "type": "object",
+          "properties": {
+            "alreadyHere": {
+              "type": "boolean"
+            },
+            "alreadyWanted": {
+              "type": "boolean"
+            },
+            "seasons": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          },
+          "required": []
+        },
+        "said": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "title",
+        "claim"
+      ]
+    },
+    "StopRequest": {
+      "type": "object",
+      "properties": {
+        "ids": {
+          "$ref": "types.json#/$defs/Ids"
+        },
+        "season": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "ids"
+      ]
+    },
+    "Health": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "type": "string",
+          "enum": [
+            "fine",
+            "problems"
+          ]
+        },
+        "said": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "eventsSent": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "required": [
+        "state"
+      ]
+    },
+    "Disk": {
+      "type": "object",
+      "properties": {
+        "freeBytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "totalBytes": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "freeBytes",
+        "totalBytes"
+      ]
+    },
+    "Titles": {
+      "type": "object",
+      "properties": {
+        "titles": {
+          "type": "array",
+          "items": {
+            "$ref": "types.json#/$defs/Title"
+          }
+        }
+      },
+      "required": [
+        "titles"
+      ]
+    },
+    "Episodes": {
+      "type": "object",
+      "properties": {
+        "episodes": {
+          "type": "array",
+          "items": {
+            "$ref": "types.json#/$defs/Episode"
+          }
+        }
+      },
+      "required": [
+        "episodes"
+      ]
+    },
+    "Imports": {
+      "type": "object",
+      "properties": {
+        "imports": {
+          "type": "array",
+          "items": {
+            "$ref": "types.json#/$defs/Import"
+          }
+        }
+      },
+      "required": [
+        "imports"
+      ]
+    },
+    "Statuses": {
+      "type": "object",
+      "properties": {
+        "statuses": {
+          "type": "array",
+          "items": {
+            "$ref": "types.json#/$defs/DownloadStatus"
+          }
+        }
+      },
+      "required": [
+        "statuses"
+      ]
+    },
+    "Refs": {
+      "type": "object",
+      "properties": {
+        "refs": {
+          "type": "array",
+          "items": {
+            "$ref": "types.json#/$defs/DownloadRef"
+          }
+        }
+      },
+      "required": [
+        "refs"
+      ]
+    }
+  }
+}

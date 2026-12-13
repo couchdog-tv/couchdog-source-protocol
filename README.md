@@ -7,7 +7,8 @@ It never asks which program is behind one: it goes by what the source says it ca
 This repository holds:
 - `SPEC.md`: the protocol, version 1.
 - `schemas/`: JSON Schemas for everything sent either way.
-- `examples/`: example messages, checked against the schemas.
+- `examples/`: example messages, checked against the schemas by `scripts/check.py` (CI runs it on every pull
+  request: `pip install "jsonschema>=4.18"`, then `python3 scripts/check.py`).
 - later, the **conformance kit**: tests any source can run against itself, with a stand-in Couchdog to take its
   events.
 

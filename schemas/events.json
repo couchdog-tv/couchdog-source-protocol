@@ -1,0 +1,309 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/jacobtabak/couchdog-source-protocol/schemas/v1/events.json",
+  "title": "Events, a source to Couchdog",
+  "$defs": {
+    "Batch": {
+      "type": "object",
+      "properties": {
+        "stream": {
+          "type": "string"
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Event"
+          }
+        }
+      },
+      "required": [
+        "stream",
+        "events"
+      ]
+    },
+    "Answer": {
+      "type": "object",
+      "properties": {
+        "taken": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "taken"
+      ]
+    },
+    "Event": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "seq": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "type": {
+              "const": "imported"
+            },
+            "title": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "episodes": {
+              "type": "array",
+              "items": {
+                "$ref": "types.json#/$defs/EpisodeNumber"
+              }
+            }
+          },
+          "required": [
+            "seq",
+            "at",
+            "type",
+            "title"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "seq": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "type": {
+              "const": "stuck"
+            },
+            "title": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "episodes": {
+              "type": "array",
+              "items": {
+                "$ref": "types.json#/$defs/EpisodeNumber"
+              }
+            },
+            "item": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "problem": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "name": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "seq",
+            "at",
+            "type",
+            "title"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "seq": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "type": {
+              "const": "changed"
+            },
+            "title": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "seq",
+            "at",
+            "type"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "seq": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "type": {
+              "const": "files_gone"
+            },
+            "paths": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1
+            }
+          },
+          "required": [
+            "seq",
+            "at",
+            "type",
+            "paths"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "seq": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "type": {
+              "const": "files_renamed"
+            },
+            "renames": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "from": {
+                    "type": "string"
+                  },
+                  "to": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "from",
+                  "to"
+                ]
+              }
+            }
+          },
+          "required": [
+            "seq",
+            "at",
+            "type",
+            "renames"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "seq": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "type": {
+              "const": "files_replaced"
+            },
+            "replacements": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "from": {
+                    "type": "string"
+                  },
+                  "to": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "from",
+                  "to"
+                ]
+              }
+            }
+          },
+          "required": [
+            "seq",
+            "at",
+            "type",
+            "replacements"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "seq": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "type": {
+              "not": {
+                "enum": [
+                  "imported",
+                  "stuck",
+                  "changed",
+                  "files_gone",
+                  "files_renamed",
+                  "files_replaced"
+                ]
+              }
+            }
+          },
+          "required": [
+            "seq",
+            "at",
+            "type"
+          ],
+          "description": "A type added later: kept for its number, otherwise ignored."
+        }
+      ]
+    }
+  }
+}

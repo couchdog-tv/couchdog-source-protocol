@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/jacobtabak/couchdog-source-protocol/schemas/v1/handshake.json",
+  "title": "GET /couchdog/source",
+  "type": "object",
+  "properties": {
+    "protocol": {
+      "type": "array",
+      "items": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "minItems": 1
+    },
+    "instance": {
+      "type": "string",
+      "minLength": 1
+    },
+    "name": {
+      "type": "string"
+    },
+    "sources": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "pattern": "^[a-z0-9-]+$"
+          },
+          "kind": {
+            "$ref": "types.json#/$defs/Kind"
+          },
+          "name": {
+            "type": "string"
+          },
+          "speed": {
+            "$ref": "types.json#/$defs/Speed"
+          },
+          "gives": {
+            "$ref": "types.json#/$defs/Gives"
+          },
+          "pieces": {
+            "type": "array",
+            "items": {
+              "$ref": "types.json#/$defs/Piece"
+            }
+          },
+          "setup": {
+            "type": "array",
+            "items": {
+              "$ref": "types.json#/$defs/SetupField"
+            }
+          }
+        },
+        "required": [
+          "key",
+          "kind",
+          "name",
+          "speed",
+          "gives"
+        ]
+      }
+    }
+  },
+  "required": [
+    "protocol",
+    "instance",
+    "name",
+    "sources"
+  ]
+}

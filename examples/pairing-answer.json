@@ -1,0 +1,2 @@
+{"$schema":"pairing.json#/$defs/Answer","token":"Zr4mP8xL2qW6nV0bT3yK7hJ1cF5dS9gA","stream":"s-2026-12-13-01",
+ "roots":[{"key":"shows","roots":["/data/tv"]},{"key":"films","roots":["/data/movies"]}]}
