@@ -116,7 +116,11 @@ pairing = {
         "eventsToken": TOKEN,
         "sources": arr(obj({"key": KEY, "sourceId": KEY, "adopt": B}, ["key", "sourceId"]), minItems=1),
         "space": obj({"kind": enum("library", "media_server"), "roots": arr(S1, minItems=1)}, ["kind", "roots"]),
-    }, ["code", "couchdog", "eventsToken", "sources", "space"]),
+    }, ["code", "couchdog", "eventsToken", "sources", "space"]) | {
+        # An HTTPS Couchdog sends its certificate's fingerprint, which the connector pins (SPEC §5).
+        "if": {"properties": {"couchdog": {"properties": {"address": {"pattern": "^https://"}}}}},
+        "then": {"properties": {"couchdog": {"required": ["certificate"]}}},
+    },
     "Answer": obj({"token": TOKEN,
                    "sources": arr(obj({"key": KEY, "stream": S1, "roots": arr(S1, minItems=1)},
                                       ["key", "stream", "roots"]), minItems=1)},

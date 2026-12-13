@@ -177,8 +177,10 @@ Couchdog's to say, so no source sends `ready`. States: `searching`, `queued`, `d
 
 ### 6.4 Actions and idempotency
 
-Every `POST` and `DELETE` above is an **action** and carries an `Idempotency-Key` header (at most 64 characters), new
-for each thing a person did. Without one, the answer is `bad_request`.
+Every `POST` and `DELETE` above is an **action**, except `POST downloads/status`, `downloads/progress` and
+`downloads/describe`, which are reads sent as `POST` for their bodies: they change nothing, need no key, may be retried
+and get a read's timeout. An action carries an `Idempotency-Key` header (at most 64 characters), new for each thing a
+person did. Without one, the answer is `bad_request`.
 - A key is the source's, within its pairing, and kept at least 24 hours.
 - The same key again, with the same body, gets the first answer again and does nothing more. With another body:
   `idempotency_conflict`. While the first is still running: `in_progress`, and Couchdog asks again later with the

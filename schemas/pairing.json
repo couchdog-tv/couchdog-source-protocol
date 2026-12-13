@@ -92,7 +92,27 @@
         "eventsToken",
         "sources",
         "space"
-      ]
+      ],
+      "if": {
+        "properties": {
+          "couchdog": {
+            "properties": {
+              "address": {
+                "pattern": "^https://"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "couchdog": {
+            "required": [
+              "certificate"
+            ]
+          }
+        }
+      }
     },
     "Answer": {
       "type": "object",
