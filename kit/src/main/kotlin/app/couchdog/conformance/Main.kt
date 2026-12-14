@@ -4,11 +4,13 @@ import app.couchdog.conformance.fake.Breakage
 import app.couchdog.conformance.fake.FakeSource
 import java.io.File
 import kotlin.system.exitProcess
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 
 private val USAGE = """Couchdog source protocol conformance kit, version 1, revision ${Kit.REVISION}
 
 Checks a connector against the spec as Couchdog meets it: it pairs with the connector, reads every source,
-and unpairs.
+takes its events with a stand-in Couchdog, and unpairs.
 
   couchdog-conformance --address URL --code CODE [options]
 
@@ -17,7 +19,12 @@ and unpairs.
     --check CHECK           over HTTPS, the certificate check the connector shows beside its code
     --roots /a,/b           Couchdog's root folders (default /, which holds every path)
     --space KIND            library (default) or media_server
-    --couchdog-address URL  where the connector is told to send events (default: an address that answers nothing)
+    --couchdog-address URL  where the connector reaches the kit's stand-in Couchdog, which takes its events
+                            (default: this machine's address on the way to the connector)
+    --listen PORT           the port the stand-in Couchdog listens on (default: --couchdog-address's, or any)
+    --couchdog-https        the stand-in Couchdog is reached over HTTPS, with a certificate the connector pins
+    --events-wait TIME      how long to wait for the connector's first events (5m, 90s; default 0: events
+                            are checked when something happens in the connector during the run)
     --sample N              titles of each source read one by one (default 5)
     --json FILE             also write the results as JSON
     --ci                    never ask anything (over HTTPS, --check is then needed)
@@ -32,7 +39,7 @@ and unpairs.
 
 fun main(args: Array<String>) {
     if (args.firstOrNull() == "fake-source") return fakeSource(args.drop(1))
-    val flags = parse(args.toList(), switches = setOf("ci", "help"), values = setOf("address", "code", "check", "roots", "space", "couchdog-address", "sample", "json"))
+    val flags = parse(args.toList(), switches = setOf("ci", "help", "couchdog-https"), values = setOf("address", "code", "check", "roots", "space", "couchdog-address", "sample", "json", "listen", "events-wait"))
     val sample = flags?.get("sample")?.let { it.toIntOrNull()?.takeIf { n -> n >= 1 } ?: -1 } ?: 5
     if (flags == null || "help" in flags || flags["address"] == null || flags["code"] == null || sample < 1 ||
         flags["space"]?.let { it !in setOf("library", "media_server") } == true
@@ -56,7 +63,10 @@ fun main(args: Array<String>) {
         },
         space = flags["space"] ?: "library",
         roots = flags["roots"]?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() } ?: listOf("/"),
-        couchdogAddress = flags["couchdog-address"] ?: Options("", "").couchdogAddress,
+        couchdogAddress = flags["couchdog-address"],
+        listen = flags["listen"]?.toIntOrNull() ?: 0,
+        couchdogHttps = "couchdog-https" in flags,
+        eventsWait = flags["events-wait"]?.let { Duration.parseOrNull(it) ?: it.toLongOrNull()?.seconds } ?: Duration.ZERO,
         sample = sample,
     )
     // "§" as "spec ", so it reads the same in any console's code page.

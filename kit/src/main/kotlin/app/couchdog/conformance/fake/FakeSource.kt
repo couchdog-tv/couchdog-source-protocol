@@ -34,6 +34,14 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.int
+import kotlinx.serialization.json.long
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLContext
+import app.couchdog.conformance.PinnedTrust
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -94,6 +102,17 @@ enum class Breakage(val flag: String, val fails: String, val what: String) {
     FRACTION_IDS("fraction-ids", "titles.all", "ids are written 3.0"),
     LOWERCASE_T("lowercase-t", "imports", "imports' times have a lower case t"),
     DOT_PATH("dot-path", "paths", "a file's path steps through .."),
+    NUMBERING_SKIPS("numbering-skips", "events.delivery", "its events' numbers skip one"),
+    BATCH_TOO_BIG("batch-too-big", "events.strays", "it sends all its events in one batch, over 100"),
+    WRONG_EVENTS_TOKEN("wrong-events-token", "events.strays", "it sends events with Couchdog's token for it, not the events token"),
+    REACHES_ALWAYS("reaches-always", "events.unreached", "health always says reachesCouchdog: true"),
+    NO_RESEND("no-resend", "events.resent", "events refused are dropped, not sent again"),
+    SLOW_RESEND("slow-resend", "events.resent", "it waits too long to send again"),
+    IGNORES_TAKEN("ignores-taken", "events.after-taken", "it goes on after its last batch, whatever was taken"),
+    EVENTS_SENT_WRONG("events-sent-wrong", "events.caught-up", "health's eventsSent is one too many"),
+    EVENTS_PAGE_TOO_BIG("events-page-too-big", "events.readable", "the events read answers more than 100 in a page"),
+    NO_TEST_EVENT("no-test-event", "events.test", "events/test answers, and writes no event"),
+    TEST_EVENT_NO_SAID("test-event-no-said", "events.test", "events/test answers 204 with no Said"),
 }
 
 /**
@@ -103,9 +122,11 @@ enum class Breakage(val flag: String, val fails: String, val what: String) {
  */
 class FakeSource(
     private val breakages: Set<Breakage> = emptySet(),
-    private val slow: Duration = 6.seconds,
+    private val slow: Duration = 90.seconds,
     /** The spec's revision it says it's written to: a later one than the kit knows is the kit's to say it can't judge. */
     private val revision: Int = 1,
+    /** How soon it sends its events again after a failed delivery (spec §7: within a minute). */
+    private val retry: Duration = 5.seconds,
 ) {
     private fun broken(b: Breakage) = b in breakages
 
@@ -133,7 +154,25 @@ class FakeSource(
     /** How many pairings it keeps: the kit's tests check the kit leaves none. */
     val pairingCount: Int get() = synchronized(lock) { pairings.size }
 
-    private class Pairing(val instance: String, val token: String, val sources: Map<String, String>, val streams: Map<String, String>)
+
+    /** One source's stream in a pairing: its events (`seq` is the place in [log], from 1), and how far Couchdog took them. */
+    private class Stream(val id: String, val sourceId: String) {
+        val log = mutableListOf<JsonObject>()
+        var taken = 0L
+        var reaches = true
+        var stopped = false
+        var failedAt: Instant? = null
+    }
+
+    private class Pairing(
+        val instance: String,
+        val token: String,
+        val sources: Map<String, String>,
+        val streams: Map<String, Stream>,
+        val couchdog: String,
+        val certificate: String?,
+        val eventsToken: String,
+    )
     private val pairings = mutableListOf<Pairing>()
     private var streamCount = 0
 
@@ -144,8 +183,8 @@ class FakeSource(
         Source("films", "movie", "Films", listOf("downloads", "deletes", "changes_quality", "finds_titles"), "/data/movies", Data.films()),
     ).associateBy { it.key }
 
-    class Started(val address: String, val check: String?, internal val server: EmbeddedServer<*, *>) {
-        fun stop() = server.stop(0, 0)
+    class Started(val address: String, val check: String?, private val stopping: () -> Unit) {
+        fun stop() = stopping()
     }
 
     /** Serves it on [port] (0: any free one), over HTTPS with a certificate of its own when [https]. */
@@ -162,7 +201,10 @@ class FakeSource(
         val bound = runBlocking { server.engine.resolvedConnectors().first().port }
         val shownHost = if (host == "0.0.0.0") "localhost" else host
         val check = keys?.let { certificateCheck((it.getCertificate("fake") as X509Certificate).encoded) }
-        return Started("${if (https) "https" else "http"}://$shownHost:$bound", check, server)
+        return Started("${if (https) "https" else "http"}://$shownHost:$bound", check) {
+            closed = true
+            server.stop(0, 0)
+        }
     }
 
     private fun io.ktor.server.routing.Routing.routes() {
@@ -229,24 +271,41 @@ class FakeSource(
                 }
             }
             get("health") {
-                withSource(call) { s ->
+                withStream(call) { _, stream ->
                     if (broken(Breakage.SLOW_HEALTH)) delay(slow)
-                    val stream = synchronized(lock) { pairings.first { p -> s.key in p.sources.values }.streams.getValue(s.key) }
+                    val reaches = synchronized(lock) { stream.reaches }
                     call.json(buildJsonObject {
                         put("state", "fine")
-                        put("reachesCouchdog", true)
-                        putJsonObject("eventsSent") { put(stream, 2) }
+                        put("reachesCouchdog", reaches || broken(Breakage.REACHES_ALWAYS))
+                        putJsonObject("eventsSent") { put(stream.id, lastSeq(stream) + if (broken(Breakage.EVENTS_SENT_WRONG)) 1 else 0) }
                     })
                 }
             }
+            post("events/test") {
+                withStream(call) { _, stream ->
+                    val key = call.request.header("Idempotency-Key") ?: return@withStream call.error(400, "bad_request", "No Idempotency-Key")
+                    if (broken(Breakage.TEST_EVENT_NO_SAID)) return@withStream call.respond(HttpStatusCode.NoContent)
+                    // The same key again does nothing more (spec §6.4).
+                    val first = synchronized(lock) { testKeys.add(stream.id + " " + key) }
+                    if (first && !broken(Breakage.NO_TEST_EVENT)) {
+                        write(stream, buildJsonObject { put("at", Instant.now().toString()); put("type", "test") })
+                    }
+                    call.json(buildJsonObject { put("said", "Test event sent") })
+                }
+            }
             get("events") {
-                withSource(call) { s ->
+                withStream(call) { _, stream ->
+                    if (call.parameters["stream"] != stream.id) return@withStream call.error(409, "unknown_stream", "No stream ${call.parameters["stream"]} here")
                     val after = call.parameters["after"]?.toLongOrNull() ?: 0
-                    val events = listOf(
-                        buildJsonObject { put("seq", 1); put("at", "2026-12-13T20:01:00Z"); put("type", "changed"); put("title", s.titles.first().id) },
-                        buildJsonObject { put("seq", 2); put("at", "2026-12-13T20:15:00Z"); put("type", "imported"); put("title", s.titles.first().id) },
-                    ).filter { it.getValue("seq").jsonPrimitive.int > after }
-                    call.json(buildJsonObject { put("events", JsonArray(if (broken(Breakage.EVENTS_OUT_OF_ORDER)) events.reversed() else events)) })
+                    val (page, more) = synchronized(lock) {
+                        val rest = stream.log.filter { it.getValue("seq").jsonPrimitive.long > after }
+                        val page = if (broken(Breakage.EVENTS_PAGE_TOO_BIG)) rest else rest.take(EVENTS_PAGE)
+                        page to (rest.size > page.size)
+                    }
+                    call.json(buildJsonObject {
+                        put("events", JsonArray(if (broken(Breakage.EVENTS_OUT_OF_ORDER)) page.reversed() else page))
+                        if (more) put("next", page.last().getValue("seq").jsonPrimitive.long)
+                    })
                 }
             }
             post("downloads/status") { piece(call, "downloads") { s -> downloadStatus(call, s) } }
@@ -351,15 +410,22 @@ class FakeSource(
             issued += token
             val ids = asks.filter { it.getValue("key").jsonPrimitive.content in sources }
                 .associate { it.getValue("sourceId").jsonPrimitive.content to it.getValue("key").jsonPrimitive.content }
-            val streams = ids.values.associateWith { "$it-${++streamCount}" }
-            pairings += Pairing(from, token, ids, streams)
+            val streams = ids.entries.associate { (sourceId, key) -> key to Stream("$key-${++streamCount}", sourceId) }
+            val couchdog = request.getValue("couchdog").jsonObject
+            pairings += Pairing(
+                from, token, ids, streams, couchdog.getValue("address").jsonPrimitive.content.trimEnd('/'),
+                couchdog["certificate"]?.jsonPrimitive?.content, request.getValue("eventsToken").jsonPrimitive.content,
+            )
+            // Something happens as soon as it's paired, as it would in a busy connector.
+            // The shows have been busy, more than a page of events; the films have nothing until a test event.
+            streams["shows"]?.let { stream -> Data.events(sources.getValue("shows").titles, 120).forEach { write(stream, it) } }
             val answer = buildJsonObject {
                 // Placed so the token straddles where the kit cuts a quoted body short (160 characters): 20 of its characters before.
                 if (broken(Breakage.TOKEN_AT_CUT)) put("note", "x".repeat(120))
                 put("token", token)
                 putJsonArray("sources") {
                     ids.values.forEach { key ->
-                        add(buildJsonObject { put("key", key); put("stream", streams.getValue(key)); putJsonArray("roots") { add(JsonPrimitive(sources.getValue(key).root)) } })
+                        add(buildJsonObject { put("key", key); put("stream", streams.getValue(key).id); putJsonArray("roots") { add(JsonPrimitive(sources.getValue(key).root)) } })
                     }
                 }
             }
@@ -389,7 +455,10 @@ class FakeSource(
     private fun ApplicationCall.bearer() = request.header("Authorization")?.removePrefix("Bearer ")?.trim()
 
     /** The source a call names, if its token was paired for it (§5); else the call is refused. */
-    private suspend fun withSource(call: RoutingCall, body: suspend (Source) -> Unit) {
+    private suspend fun withSource(call: RoutingCall, body: suspend (Source) -> Unit) = withStream(call) { s, _ -> body(s) }
+
+    /** The source a call names, and its stream in the pairing, if its token was paired for it. */
+    private suspend fun withStream(call: RoutingCall, body: suspend (Source, Stream) -> Unit) {
         val token = call.bearer()
         val sourceId = call.parameters["sourceId"]!!
         val pairing = synchronized(lock) {
@@ -397,7 +466,78 @@ class FakeSource(
         } ?: return call.error(401, "unauthorized")
         val key = pairing.sources[sourceId] ?: if (broken(Breakage.ANY_SOURCE)) pairing.sources.values.first() else null
         if (key == null) return call.error(403, "forbidden", "This token isn't for $sourceId")
-        body(sources.getValue(key))
+        body(sources.getValue(key), pairing.streams.getValue(key))
+    }
+
+    // Events (spec §7): written to each stream's log, and sent to Couchdog until it has taken them.
+
+    private fun lastSeq(stream: Stream) = stream.log.lastOrNull()?.getValue("seq")?.jsonPrimitive?.long ?: 0
+
+    private fun write(stream: Stream, event: JsonObject) = synchronized(lock) {
+        val seq = lastSeq(stream) + if (broken(Breakage.NUMBERING_SKIPS) && stream.log.size == 2) 2 else 1
+        stream.log += JsonObject(mapOf("seq" to JsonPrimitive(seq)) + event)
+    }
+
+    @Volatile private var closed = false
+
+    /** The Idempotency-Keys of the test events it wrote, by stream. */
+    private val testKeys = mutableSetOf<String>()
+
+    private val sender = Thread({
+        while (!closed) {
+            val due = synchronized(lock) {
+                val now = Instant.now()
+                pairings.flatMap { p -> p.streams.values.map { p to it } }.filter { (_, s) ->
+                    !s.stopped && lastSeq(s) > s.taken && s.failedAt?.let { now.isAfter(it.plusMillis(retryDelay().inWholeMilliseconds)) } != false
+                }
+            }
+            due.forEach { (p, s) -> deliver(p, s) }
+            Thread.sleep(SENDER_TICK_MS)
+        }
+    }, "fake-source-events").apply { isDaemon = true; start() }
+
+    private fun retryDelay() = if (broken(Breakage.SLOW_RESEND)) slow else retry
+
+    private val clients = java.util.concurrent.ConcurrentHashMap<String, OkHttpClient>()
+
+    private fun clientFor(certificate: String?): OkHttpClient = clients.getOrPut(certificate ?: "") {
+        OkHttpClient.Builder().callTimeout(30, TimeUnit.SECONDS).apply {
+            if (certificate != null) {
+                val trust = PinnedTrust(certificate)
+                sslSocketFactory(SSLContext.getInstance("TLS").apply { init(null, arrayOf(trust), null) }.socketFactory, trust)
+                hostnameVerifier { _, _ -> true }
+            }
+        }.build()
+    }
+
+    private fun deliver(p: Pairing, s: Stream) {
+        val batch = synchronized(lock) {
+            val rest = s.log.filter { it.getValue("seq").jsonPrimitive.long > s.taken }
+            if (broken(Breakage.BATCH_TOO_BIG)) rest else rest.take(EVENTS_PAGE)
+        }
+        val body = buildJsonObject { put("stream", s.id); put("events", JsonArray(batch)) }.toString()
+        val token = if (broken(Breakage.WRONG_EVENTS_TOKEN)) p.token else p.eventsToken
+        val request = Request.Builder().url("${p.couchdog}/couchdog/v1/sources/${s.sourceId}/events")
+            .header("Authorization", "Bearer $token")
+            .post(body.toRequestBody("application/json".toMediaType())).build()
+        val answer = runCatching { clientFor(p.certificate).newCall(request).execute().use { it.code to it.body.string() } }.getOrNull()
+        val last = batch.last().getValue("seq").jsonPrimitive.long
+        synchronized(lock) {
+            val json = answer?.second?.let { runCatching { Json.parseToJsonElement(it).jsonObject }.getOrNull() }
+            when {
+                answer?.first == 200 && json?.get("taken") != null -> {
+                    s.taken = if (broken(Breakage.IGNORES_TAKEN)) last else json.getValue("taken").jsonPrimitive.long
+                    s.reaches = true
+                    s.failedAt = null
+                }
+                answer?.first == 409 && json?.get("error")?.jsonPrimitive?.contentOrNull == "unknown_stream" -> s.stopped = true
+                else -> {
+                    s.reaches = false
+                    s.failedAt = Instant.now()
+                    if (broken(Breakage.NO_RESEND)) s.taken = last
+                }
+            }
+        }
     }
 
     /** A piece's call: answered [body] when the source lists [piece], else `unsupported` (§6.2). */
@@ -508,6 +648,8 @@ class FakeSource(
         const val MAX_WRONG_AN_HOUR = 20
         const val DEFAULT_LIMIT = 500
         const val MAX_LIMIT = 1000
+        const val EVENTS_PAGE = 100
+        const val SENDER_TICK_MS = 20L
 
         fun time(raw: String?): Instant? = raw?.takeIf { it.endsWith("Z") }?.let { runCatching { Instant.parse(it) }.getOrNull() }
     }
@@ -580,6 +722,19 @@ private object Data {
     fun imports(titles: List<JsonObject>): List<JsonObject> = titles.take(2).mapIndexed { i, t ->
         buildJsonObject { put("title", t.id); put("name", t.name); put("ids", t.getValue("ids")); put("at", now.minus((i + 1) * 2L, ChronoUnit.DAYS).toString()) }
     } + buildJsonObject { put("title", titles.last().id); put("at", now.minus(30, ChronoUnit.DAYS).toString()) }
+
+    /** [count] events of a source: a download changing, an import, and files gone. */
+    fun events(titles: List<JsonObject>, count: Int): List<JsonObject> {
+        return (0 until count).map { i ->
+            val at = now.plusSeconds(i.toLong()).toString()
+            val title = titles[i % titles.size]
+            when (i % 3) {
+                0 -> buildJsonObject { put("at", at); put("type", "changed"); put("title", title.id) }
+                1 -> buildJsonObject { put("at", at); put("type", "imported"); put("title", title.id) }
+                else -> buildJsonObject { put("at", at); put("type", "files_gone"); putJsonArray("paths") { add(JsonPrimitive("${title.string("path")}/gone-$i.mkv")) } }
+            }
+        }
+    }
 
     fun upcoming(titles: List<JsonObject>): List<JsonObject> = listOf(
         buildJsonObject { put("title", titles.first().id); put("season", 2); put("number", 4); put("at", now.plus(2, ChronoUnit.DAYS).toString()) },

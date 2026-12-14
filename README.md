@@ -22,9 +22,13 @@ The design and why it's shaped this way: `docs/sources.md`, section 5, in Couchd
 
 One command checks a running connector: it pairs with it as Couchdog does (the handshake, the code, the certificate
 over HTTPS), checks every core read of each source and the reads of every piece it lists (their shapes against
-`schemas/`, paging, `ids`, paths, the error table, timeouts), its tokens, and unpairs. Each check names the section of
-`SPEC.md` it checks; the run ends with what passed and failed, and what the kit doesn't check yet. Events (with a
-stand-in Couchdog) and actions (with their `Idempotency-Key`) come in the kit's next parts.
+`schemas/`, paging, `ids`, paths, the error table, timeouts), its events, its tokens, and unpairs. Each check names
+the section of `SPEC.md` it checks; the run ends with what passed and failed, and what the kit doesn't check yet.
+Actions (with their `Idempotency-Key`) come in the kit's next part.
+
+Its events go to a **stand-in Couchdog** the kit serves. It asks each source for test events (`POST events/test`),
+refuses its token for a while (health must say so, and the events must come again from 1), takes one batch only in
+part (the next must start just after it), then takes them as Couchdog does, and reads them back with `GET events`.
 
 It needs Java 21 or later. Build it (`cd kit && ./gradlew shadowJar`, or take the `couchdog-conformance` artifact of
 this repository's CI), then, with the connector showing a pairing code:
@@ -36,6 +40,11 @@ java -jar kit/build/libs/couchdog-conformance.jar --address http://localhost:879
 - **Over HTTPS**, give the certificate check the connector shows (`--check ABCD2345`), or confirm it when asked.
 - **The code is used up** by the run; the connector shows a new one. The kit unpairs at the end, whatever happened.
 - **Folders**: Couchdog's roots are `/` unless given (`--roots /data/tv,/data/movies`, `--space media_server`).
+- **Where the connector reaches the kit**: by default this machine's address on the way to the connector, on any free
+  port. A connector in a container on the same machine needs `--couchdog-address http://host.docker.internal:8797`
+  (the kit listens on that port; `--listen` for another). `--couchdog-https` serves it over HTTPS with a certificate
+  of its own, which the connector pins. A connector's own events, beside the test ones, are checked too:
+  `--events-wait 5m` waits for them while something happens in it.
 - **In CI**: `--ci` never asks anything, `--json report.json` writes the results, and the exit code is 0 when every
   check passed, 1 when one failed and 2 when the kit couldn't run. A connector's CI starts it, reads the code it
   shows, and runs the kit.

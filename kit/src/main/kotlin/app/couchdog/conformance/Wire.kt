@@ -22,7 +22,13 @@ import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
 /** How long the kit waits, as Couchdog does (§6.5). Tests wait less. */
-data class Timeouts(val health: Duration = 5.seconds, val read: Duration = 30.seconds, val action: Duration = 120.seconds)
+data class Timeouts(
+    val health: Duration = 5.seconds,
+    val read: Duration = 30.seconds,
+    val action: Duration = 120.seconds,
+    /** How long a connector may take to send its events again after a failed delivery (spec §7: within a minute). */
+    val retry: Duration = 70.seconds,
+)
 
 /** No answer: it timed out, or nothing answered. A check that meets one fails with its words. */
 class Unanswered(message: String) : Exception(message)
@@ -101,7 +107,7 @@ class Wire(val base: String, pinned: String?) {
 }
 
 /** Trusts the certificate whose SHA-256 is [pinned] (hex), and nothing else. */
-private class PinnedTrust(private val pinned: String) : X509TrustManager {
+internal class PinnedTrust(private val pinned: String) : X509TrustManager {
     override fun checkServerTrusted(chain: Array<out X509Certificate>, authType: String) {
         val leaf = chain.firstOrNull() ?: throw CertificateException("No certificate")
         if (sha256Hex(leaf.encoded) != pinned) throw CertificateException("Not the certificate paired with")

@@ -9,7 +9,11 @@ import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import java.security.SecureRandom
 import java.util.Base64
+import java.net.DatagramSocket
+import java.net.InetAddress
+import java.net.URI
 import java.util.UUID
+import kotlin.time.Duration
 
 /** What a run is told: the connector's [address] and the [code] it shows, and how to pair with it. */
 data class Options(
@@ -22,8 +26,17 @@ data class Options(
     /** Couchdog's path space and its roots (§5): `/` holds every absolute path. */
     val space: String = "library",
     val roots: List<String> = listOf("/"),
-    /** The address the connector is told to send events to. This part of the kit takes none (see the README). */
-    val couchdogAddress: String = "http://couchdog-conformance-kit.invalid:8787",
+    /**
+     * The address the connector sends events to, which reaches the stand-in Couchdog: by default this machine's
+     * address on the way to the connector, at [listen].
+     */
+    val couchdogAddress: String? = null,
+    /** The port the stand-in Couchdog listens on (0: any free one, or [couchdogAddress]'s). */
+    val listen: Int = 0,
+    /** The stand-in Couchdog is reached over HTTPS, with a certificate of its own that the connector pins (spec §5). */
+    val couchdogHttps: Boolean = false,
+    /** How long to wait for a connector's first events, when none have come by the time its reads are done. */
+    val eventsWait: Duration = Duration.ZERO,
     /** How many of each source's titles are read one by one. */
     val sample: Int = 5,
     val timeouts: Timeouts = Timeouts(),
@@ -42,19 +55,24 @@ class Kit(private val options: Options, private val report: Report) {
     private val address = options.address.trimEnd('/')
     private lateinit var wire: Wire
     private var token: String? = null
+    private val eventsToken = randomToken()
+    private val standIn = StandIn(eventsToken)
+    private var couchdog: StandIn.Started? = null
 
     /** Every token a pairing answer gave, whatever its check concluded: each is unpaired at the end. */
     private val issued = linkedSetOf<String>()
 
+    init {
+        report.secret(eventsToken)
+    }
+
     fun run() {
         try {
-            if (options.couchdogAddress.startsWith("https://")) {
-                // pairing.json needs Couchdog's certificate with an https address, and the kit has none to offer yet.
-                throw CannotRun("an https --couchdog-address isn't supported yet: give an http one")
-            }
             val handshake = meet()
+            couchdog = startStandIn()
             val paired = pair(handshake)
             for (source in paired) Reads(wire, token!!, source, options, report).run()
+            Events(wire, token!!, paired, standIn, couchdog!!.address, options, report).run()
             tokens(paired.first())
             unpair(paired.first())
         } catch (e: CannotRun) {
@@ -65,6 +83,7 @@ class Kit(private val options: Options, private val report: Report) {
         } finally {
             // Never leave a pairing behind, whatever happened: every token any pairing answer gave.
             for (t in issued) runCatching { wire.call("DELETE", "/couchdog/pair", timeouts.read, token = t) }
+            couchdog?.stop()
         }
         report.section("Not checked by this part of the kit")
         NOT_CHECKED.forEach { report.note("- $it") }
@@ -116,19 +135,32 @@ class Kit(private val options: Options, private val report: Report) {
         return handshake
     }
 
+    /**
+     * Starts the stand-in Couchdog the connector will send its events to (spec §7), at [Options.couchdogAddress] or,
+     * by default, at this machine's address on the way to the connector.
+     */
+    private fun startStandIn(): StandIn.Started {
+        val given = options.couchdogAddress?.let(::URI)
+        val port = if (options.listen == 0 && given != null && given.port != -1) given.port else options.listen
+        val host = given?.host?.removeSurrounding("[", "]") ?: localAddressToward(URI(address).host)
+        val started = standIn.start(port, host, https = options.couchdogHttps || given?.scheme == "https")
+        return if (given == null) started else StandIn.Started(options.couchdogAddress.trimEnd('/'), started.certificate, started)
+    }
+
     /** Pairing (§5), and what each refusal before it looks like: the code is used once, by the last request. */
     private fun pair(handshake: JsonObject): List<Paired> {
         report.section("Pairing (§5)")
         val sources = handshake.objects("sources")
         val keys = sources.map { it.string("key")!! }
         val ours = UUID.randomUUID().toString()
-        val eventsToken = randomToken().also(report::secret)
         val code = options.code
+        val couchdog = couchdog!!
         fun request(code: String, keys: List<String>, roots: List<String> = options.roots, instance: String = ours) = buildJsonObject {
             put("code", code)
             putJsonObject("couchdog") {
                 put("instance", instance)
-                put("address", options.couchdogAddress)
+                put("address", couchdog.address)
+                couchdog.certificate?.let { put("certificate", it) }
             }
             put("eventsToken", eventsToken)
             putJsonArray("sources") {
@@ -184,6 +216,7 @@ class Kit(private val options: Options, private val report: Report) {
             json
         } ?: throw Stop("not paired")
         token = answer.string("token")
+        for (s in answer.objects("sources")) standIn.expect(sourceIdOf(s.string("key")!!), s.string("stream")!!)
 
         report.check("pairing.answer-lost", "§5", "The same request again (an answer that was lost) gets the same answer") {
             val again = validObject(post(asked), "pairing.json#/\$defs/Answer")
@@ -240,14 +273,23 @@ class Kit(private val options: Options, private val report: Report) {
         fun randomToken(): String = ByteArray(32).also(random::nextBytes).let { Base64.getUrlEncoder().withoutPadding().encodeToString(it) }
 
         val NOT_CHECKED = listOf(
-            "events, with a stand-in Couchdog taking them (§7): the next part of the kit",
-            "actions and their Idempotency-Key (§6.4), and pieces' actions answering unsupported: the part after",
+            "actions and their Idempotency-Key (§6.4), and pieces' actions answering unsupported: the kit's next part",
             "a code expiring after 10 minutes, a new code after 5 wrong ones, and at most 20 wrong codes an hour (§5)",
             "adopting an id (cannot_adopt), and pairing again from the same Couchdog replacing the old pairing (§5)",
-            "pinning Couchdog's own certificate when its address is HTTPS (§5)",
+            "a connector refusing a Couchdog certificate other than the one it pinned (§5)",
+            "unknown_stream ending a stream, gone for events older than it keeps, and a new stream after pairing again (§7)",
         )
     }
 }
 
 /** The kit can't judge this connector (it's newer than the kit), or made a mistake of its own: the run exits 2. */
 class CannotRun(message: String) : Exception(message)
+/** This machine's address that [host] is reached from (no packet is sent: a datagram socket only picks its route). */
+internal fun localAddressToward(host: String): String = try {
+    DatagramSocket().use { socket ->
+        socket.connect(InetAddress.getByName(host), 9)
+        socket.localAddress.hostAddress.substringBefore('%')
+    }
+} catch (e: java.io.IOException) {
+    "127.0.0.1"
+}

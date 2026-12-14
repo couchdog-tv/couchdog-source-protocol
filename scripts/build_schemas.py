@@ -171,7 +171,7 @@ calls = {
     "Follow": obj({"ids": t("Ids"), "seasons": arr(N0)}, ["ids"]),
 }
 
-KNOWN = ["imported", "stuck", "changed", "files_gone", "files_renamed", "files_replaced"]
+KNOWN = ["imported", "stuck", "changed", "files_gone", "files_renamed", "files_replaced", "test"]
 
 
 def event(kind, props, required=()):
@@ -190,6 +190,7 @@ events = {
         event("files_gone", {"paths": arr(S1, minItems=1)}, ["paths"]),
         event("files_renamed", {"renames": arr(move, minItems=1)}, ["renames"]),
         event("files_replaced", {"replacements": arr(move, minItems=1)}, ["replacements"]),
+        event("test", {}),
         {**obj({"seq": SEQ, "at": TIME, "type": {"type": "string", "pattern": "^[a-z_]+$", "not": {"enum": KNOWN}}},
                ["seq", "at", "type"]),
          "description": "A type from a later revision: taken for its number, otherwise ignored."},
