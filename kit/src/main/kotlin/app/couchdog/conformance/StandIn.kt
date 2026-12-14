@@ -14,11 +14,16 @@ import io.ktor.server.response.respondText
 import io.ktor.server.routing.post
 import io.ktor.server.routing.routing
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import java.security.cert.X509Certificate
+import java.net.InetAddress
+import java.net.NetworkInterface
 import java.time.Instant
 
 /**
@@ -70,34 +75,66 @@ class StandIn(private val eventsToken: String) {
     private val lock = Any()
     private val streams = mutableMapOf<String, StreamLog>()
 
-    /** Problems with a batch the stand-in couldn't put to a stream (another token, an unreadable batch). */
+    /** The connector's own mistakes with a batch it couldn't put to a stream (Couchdog's token, an unreadable batch). */
     val strays = mutableListOf<String>()
 
-    /** The streams it was given at pairing. Until then, a batch is answered `not_ready`, and resent. */
-    fun expect(sourceId: String, stream: String) = synchronized(lock) { streams[stream] = StreamLog(sourceId, stream) }
+    /** Batches from something other than the connector (a token it never gave out): refused, and not counted against it. */
+    var noise = 0
+
+    /** Couchdog's token for the connector: a batch sent with it is the connector's mistake. */
+    @Volatile var connectorToken: String? = null
+
+    /** Whether its events token was revoked (the kit unpaired): batches with it are `unknown_stream` (spec §7). */
+    @Volatile private var revoked = false
+
+    private var paired = false
+
+    /** The streams pairing gave, all at once, by `SourceId`. Until then, a batch is answered `not_ready`, and resent. */
+    fun expect(streamsBySource: Map<String, String>) = synchronized(lock) {
+        streamsBySource.forEach { (sourceId, stream) -> streams[stream] = StreamLog(sourceId, stream) }
+        paired = true
+    }
+
+    /** Couchdog forgot the pairing: it remembers the events token as revoked (spec §7). */
+    fun revoke() {
+        revoked = true
+    }
 
     fun log(stream: String): StreamLog = synchronized(lock) { streams.getValue(stream) }
 
     fun <T> read(block: () -> T): T = synchronized(lock, block)
 
-    /** Where the connector reaches it, and its certificate's SHA-256 over HTTPS (sent at pairing, spec §5). */
-    class Started(val address: String, val certificate: String?, private val stopping: () -> Unit) {
-        constructor(address: String, certificate: String?, started: Started) : this(address, certificate, started.stopping)
+    /**
+     * Where the connector reaches it, its certificate's SHA-256 over HTTPS (sent at pairing, spec §5), and whether it
+     * listens on every interface (when [address]'s host isn't one of this machine's own).
+     */
+    class Started(val address: String, val certificate: String?, val everywhere: Boolean, private val stopping: () -> Unit) {
+        constructor(address: String, started: Started) : this(address, started.certificate, started.everywhere, started.stopping)
 
         fun stop() = stopping()
     }
 
     /**
-     * Listens on [port] (0: any) on every interface, over HTTPS with a certificate of its own when [https]; the
-     * connector reaches it at [host] (an address of this machine it can reach).
+     * Listens on [port] (0: any) at [host], the address the connector reaches it at, when that's one of this
+     * machine's own (else on every interface: `host.docker.internal` is the host as a container sees it). Over HTTPS
+     * when [https], with a certificate of its own naming [host] (an IP address as one), which the connector pins.
      */
     fun start(port: Int, host: String, https: Boolean): Started {
-        val keys = if (https) buildKeyStore { certificate("couchdog") { password = PASSWORD; domains = listOf(host) } } else null
+        val ip = runCatching { InetAddress.getByName(host) }.getOrNull()
+        val own = ip != null && (ip.isLoopbackAddress || runCatching { NetworkInterface.getByInetAddress(ip) != null }.getOrDefault(false))
+        val literal = host.all { it.isDigit() || it == '.' } || ':' in host
+        val keys = if (!https) null else buildKeyStore {
+            certificate("couchdog") {
+                password = PASSWORD
+                if (literal && ip != null) ipAddresses = listOf(ip) else domains = listOf(host)
+            }
+        }
+        val bind = if (own) host else "0.0.0.0"
         val server = embeddedServer(Netty, configure = {
             if (keys == null) {
-                connector { this.port = port }
+                connector { this.port = port; this.host = bind }
             } else {
-                sslConnector(keys, "couchdog", { PASSWORD.toCharArray() }, { PASSWORD.toCharArray() }) { this.port = port }
+                sslConnector(keys, "couchdog", { PASSWORD.toCharArray() }, { PASSWORD.toCharArray() }) { this.port = port; this.host = bind }
             }
         }) {
             routing {
@@ -108,7 +145,7 @@ class StandIn(private val eventsToken: String) {
         val bound = runBlocking { server.engine.resolvedConnectors().first().port }
         val shownHost = if (':' in host) "[$host]" else host
         val certificate = keys?.let { sha256Hex((it.getCertificate("couchdog") as X509Certificate).encoded) }
-        return Started("${if (https) "https" else "http"}://$shownHost:$bound", certificate) { server.stop(0, 0) }
+        return Started("${if (https) "https" else "http"}://$shownHost:$bound", certificate, !own) { server.stop(0, 0) }
     }
 
     private suspend fun take(call: ApplicationCall, sourceId: String) {
@@ -119,29 +156,55 @@ class StandIn(private val eventsToken: String) {
 
     /** What Couchdog answers this batch (spec §7), noting what's wrong with it. */
     private fun answer(authorization: String?, sourceId: String, text: String): Pair<Int, JsonObject> {
-        if (authorization != "Bearer $eventsToken") {
-            strays += "a batch for $sourceId sent ${if (authorization == null) "with no token" else "with a token that isn't the events token from pairing"}"
-            return 401 to error("unauthorized")
+        when (authorization) {
+            "Bearer $eventsToken" -> if (revoked) return 409 to error("unknown_stream")
+            "Bearer $connectorToken" -> {
+                strays += "a batch for $sourceId sent with Couchdog's token for the connector, not the events token from pairing"
+                return 401 to error("unauthorized")
+            }
+            else -> {
+                noise++
+                return 401 to error("unauthorized")
+            }
         }
-        val problems = Schemas.problems(text, "events.json#/\$defs/EventBatch")
-        if (problems.isNotEmpty()) {
-            strays += "a batch for $sourceId that isn't a valid EventBatch: ${problems.joinToString("; ")}"
+        // A batch that isn't one at all: not an object, no stream, no list of events with their numbers, over 100.
+        val batch = runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull()
+        val listed = (batch?.get("events") as? JsonArray)?.map { it as? JsonObject }
+        val stream = (batch?.get("stream") as? JsonPrimitive)?.takeIf { it.isString }?.content
+        val numbered = listed?.map { e -> (e?.get("seq") as? JsonPrimitive)?.content?.toLongOrNull()?.takeIf { it >= 1 } }
+        if (stream == null || listed == null || numbered == null || numbered.any { it == null } || listed.size > MAX_BATCH) {
+            strays += "a batch for $sourceId that isn't an EventBatch (a stream, and at most $MAX_BATCH events each with its seq): ${text.take(QUOTED)}"
             return 400 to error("bad_request")
         }
-        val batch = kotlinx.serialization.json.Json.parseToJsonElement(text).jsonObject
-        val stream = batch.string("stream")!!
-        val log = streams[stream] ?: return if (streams.isEmpty()) {
-            503 to error("not_ready")
-        } else {
-            strays += "a batch on stream $stream, which pairing didn't give it"
-            409 to error("unknown_stream")
+        if (!paired) return 503 to error("not_ready")
+        if (streams.values.none { it.sourceId == sourceId }) {
+            strays += "a batch sent to $sourceId's events, a source it wasn't paired for"
+            return 403 to error("forbidden")
         }
-        if (log.sourceId != sourceId) log.problems += "a batch on ${log.stream} sent to $sourceId's events, not ${log.sourceId}'s"
-        val events = batch.objects("events")
-        val seqs = events.map { it.long("seq")!! }
+        val log = streams[stream] ?: run {
+            strays += "a batch on stream $stream, which pairing didn't give it"
+            return 409 to error("unknown_stream")
+        }
+        if (log.sourceId != sourceId) {
+            log.problems += "a batch on ${log.stream} sent to $sourceId's events, not ${log.sourceId}'s"
+            log.batches.add(Batch(Instant.now(), numbered.map { it!! }, 403, log.taken))
+            return 403 to error("forbidden")
+        }
+        val events = listed.map { it!! }
+        val seqs = numbered.map { it!! }
+        // An event Couchdog can't read is taken and skipped, never blocking the stream (spec §7): noted here.
+        val readable = events.map { e ->
+            val problems = Schemas.problems(e.toString(), "events.json#/\$defs/Event")
+            if (problems.isNotEmpty()) log.problems += "event ${e.long("seq")} isn't a valid Event: ${problems.joinToString("; ")}"
+            problems.isEmpty()
+        }
         if (seqs.zipWithNext().any { (a, b) -> b != a + 1 }) log.problems += "a batch numbered $seqs, not rising by one"
         val now = Instant.now()
         fun seen(status: Int) = log.batches.add(Batch(now, seqs, status, log.taken))
+        fun keep(i: Int) {
+            log.taken = seqs[i]
+            if (readable[i]) log.events[seqs[i]] = events[i]
+        }
 
         when (log.stage) {
             Stage.REFUSING -> {
@@ -152,8 +215,7 @@ class StandIn(private val eventsToken: String) {
             Stage.PARTIAL -> {
                 if (log.firstAfterRefusals == null) log.firstAfterRefusals = seqs.firstOrNull()
                 if (seqs.size >= 2 && seqs.first() == log.taken + 1) {
-                    log.taken = seqs.first()
-                    log.events[seqs.first()] = events.first()
+                    keep(0)
                     log.partialTaken = log.taken
                     log.moveTo(Stage.AFTER_PARTIAL)
                     seen(200)
@@ -172,8 +234,7 @@ class StandIn(private val eventsToken: String) {
         if (first != null && first > log.taken + 1) log.problems += "a batch from $first, with ${log.taken} taken: events ${log.taken + 1}..${first - 1} were never sent"
         for ((i, seq) in seqs.withIndex()) {
             if (seq == log.taken + 1) {
-                log.taken = seq
-                log.events[seq] = events[i]
+                keep(i)
             } else if (seq > log.taken) {
                 break
             }
@@ -188,5 +249,7 @@ class StandIn(private val eventsToken: String) {
 
     private companion object {
         const val PASSWORD = "stand-in"
+        const val MAX_BATCH = 100
+        const val QUOTED = 120
     }
 }

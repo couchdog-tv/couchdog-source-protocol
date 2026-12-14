@@ -41,7 +41,10 @@ fun main(args: Array<String>) {
     if (args.firstOrNull() == "fake-source") return fakeSource(args.drop(1))
     val flags = parse(args.toList(), switches = setOf("ci", "help", "couchdog-https"), values = setOf("address", "code", "check", "roots", "space", "couchdog-address", "sample", "json", "listen", "events-wait"))
     val sample = flags?.get("sample")?.let { it.toIntOrNull()?.takeIf { n -> n >= 1 } ?: -1 } ?: 5
-    if (flags == null || "help" in flags || flags["address"] == null || flags["code"] == null || sample < 1 ||
+    val listen = flags?.get("listen")?.let { it.toIntOrNull()?.takeIf { n -> n in 1..65535 } ?: -1 } ?: 0
+    val eventsWait = flags?.get("events-wait")?.let { Duration.parseOrNull(it) ?: it.toLongOrNull()?.seconds }?.takeIf { !it.isNegative() }
+    if (flags == null || "help" in flags || flags["address"] == null || flags["code"] == null || sample < 1 || listen < 0 ||
+        (flags["events-wait"] != null && eventsWait == null) ||
         flags["space"]?.let { it !in setOf("library", "media_server") } == true
     ) {
         System.err.println(usage())
@@ -64,9 +67,9 @@ fun main(args: Array<String>) {
         space = flags["space"] ?: "library",
         roots = flags["roots"]?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() } ?: listOf("/"),
         couchdogAddress = flags["couchdog-address"],
-        listen = flags["listen"]?.toIntOrNull() ?: 0,
+        listen = listen,
         couchdogHttps = "couchdog-https" in flags,
-        eventsWait = flags["events-wait"]?.let { Duration.parseOrNull(it) ?: it.toLongOrNull()?.seconds } ?: Duration.ZERO,
+        eventsWait = eventsWait ?: Duration.ZERO,
         sample = sample,
     )
     // "§" as "spec ", so it reads the same in any console's code page.

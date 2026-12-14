@@ -144,7 +144,8 @@ class Kit(private val options: Options, private val report: Report) {
         val port = if (options.listen == 0 && given != null && given.port != -1) given.port else options.listen
         val host = given?.host?.removeSurrounding("[", "]") ?: localAddressToward(URI(address).host)
         val started = standIn.start(port, host, https = options.couchdogHttps || given?.scheme == "https")
-        return if (given == null) started else StandIn.Started(options.couchdogAddress.trimEnd('/'), started.certificate, started)
+        if (started.everywhere) report.note("The stand-in Couchdog listens on every interface: $host isn't one of this machine's own addresses")
+        return if (given == null) started else StandIn.Started(options.couchdogAddress.trimEnd('/'), started)
     }
 
     /** Pairing (§5), and what each refusal before it looks like: the code is used once, by the last request. */
@@ -216,7 +217,9 @@ class Kit(private val options: Options, private val report: Report) {
             json
         } ?: throw Stop("not paired")
         token = answer.string("token")
-        for (s in answer.objects("sources")) standIn.expect(sourceIdOf(s.string("key")!!), s.string("stream")!!)
+        // Every stream at once, so no batch can find one registered and another not yet (answered not_ready till then).
+        standIn.connectorToken = token
+        standIn.expect(answer.objects("sources").associate { sourceIdOf(it.string("key")!!) to it.string("stream")!! })
 
         report.check("pairing.answer-lost", "§5", "The same request again (an answer that was lost) gets the same answer") {
             val again = validObject(post(asked), "pairing.json#/\$defs/Answer")
@@ -257,6 +260,7 @@ class Kit(private val options: Options, private val report: Report) {
             val answer = wire.call("DELETE", "/couchdog/pair", timeouts.read, token = old)
             if (answer.status != 204) fail("$answer, expected 204")
             issued -= old
+            standIn.revoke()
             token = null
             refused(wire.call("GET", "/couchdog/v1/sources/${source.sourceId}/health", timeouts.read, token = old), "unauthorized")
         }

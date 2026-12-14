@@ -104,6 +104,14 @@ class KitTest {
         assertFalse(insideRoots("""D:\Media\..\x.mkv""", listOf("""D:\Media""")))
     }
 
+    @Test
+    fun `an event it can't read is noted, and the rest of its events still go through`() {
+        val report = run(fake(setOf(Breakage.MALFORMED_EVENT)))
+        assertEquals(listOf(Outcome.FAIL), report.outcome("shows.events.delivery"))
+        assertEquals(listOf(Outcome.PASS), report.outcome("shows.events.caught-up"))
+        assertEquals(listOf(Outcome.PASS), report.outcome("shows.events.test"))
+    }
+
     @ParameterizedTest
     @EnumSource(Breakage::class)
     fun `a broken connector fails the check for what's broken`(breakage: Breakage) {

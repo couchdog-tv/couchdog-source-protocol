@@ -103,6 +103,8 @@ enum class Breakage(val flag: String, val fails: String, val what: String) {
     LOWERCASE_T("lowercase-t", "imports", "imports' times have a lower case t"),
     DOT_PATH("dot-path", "paths", "a file's path steps through .."),
     NUMBERING_SKIPS("numbering-skips", "events.delivery", "its events' numbers skip one"),
+    MALFORMED_EVENT("malformed-event", "events.delivery", "one of its events is an imported with no title"),
+    EVENTS_TO_OTHER_SOURCE("events-to-other-source", "events.delivery", "it sends the films' events to the shows' path"),
     BATCH_TOO_BIG("batch-too-big", "events.strays", "it sends all its events in one batch, over 100"),
     WRONG_EVENTS_TOKEN("wrong-events-token", "events.strays", "it sends events with Couchdog's token for it, not the events token"),
     REACHES_ALWAYS("reaches-always", "events.unreached", "health always says reachesCouchdog: true"),
@@ -303,7 +305,9 @@ class FakeSource(
                         page to (rest.size > page.size)
                     }
                     call.json(buildJsonObject {
-                        put("events", JsonArray(if (broken(Breakage.EVENTS_OUT_OF_ORDER)) page.reversed() else page))
+                        // Its times read back with a fraction they weren't sent with: the same times (spec §1).
+                        val reread = page.map { e -> JsonObject(e + ("at" to JsonPrimitive(e.getValue("at").jsonPrimitive.content.replace(Regex("(:[0-9]{2})Z$"), "$1.000Z")))) }
+                        put("events", JsonArray(if (broken(Breakage.EVENTS_OUT_OF_ORDER)) reread.reversed() else reread))
                         if (more) put("next", page.last().getValue("seq").jsonPrimitive.long)
                     })
                 }
@@ -475,7 +479,8 @@ class FakeSource(
 
     private fun write(stream: Stream, event: JsonObject) = synchronized(lock) {
         val seq = lastSeq(stream) + if (broken(Breakage.NUMBERING_SKIPS) && stream.log.size == 2) 2 else 1
-        stream.log += JsonObject(mapOf("seq" to JsonPrimitive(seq)) + event)
+        val written = if (broken(Breakage.MALFORMED_EVENT) && stream.log.size == 1) buildJsonObject { put("at", event.getValue("at")); put("type", "imported") } else event
+        stream.log += JsonObject(mapOf("seq" to JsonPrimitive(seq)) + written)
     }
 
     @Volatile private var closed = false
@@ -517,7 +522,8 @@ class FakeSource(
         }
         val body = buildJsonObject { put("stream", s.id); put("events", JsonArray(batch)) }.toString()
         val token = if (broken(Breakage.WRONG_EVENTS_TOKEN)) p.token else p.eventsToken
-        val request = Request.Builder().url("${p.couchdog}/couchdog/v1/sources/${s.sourceId}/events")
+        val to = if (broken(Breakage.EVENTS_TO_OTHER_SOURCE)) p.sources.keys.firstOrNull { it != s.sourceId } ?: s.sourceId else s.sourceId
+        val request = Request.Builder().url("${p.couchdog}/couchdog/v1/sources/$to/events")
             .header("Authorization", "Bearer $token")
             .post(body.toRequestBody("application/json".toMediaType())).build()
         val answer = runCatching { clientFor(p.certificate).newCall(request).execute().use { it.code to it.body.string() } }.getOrNull()

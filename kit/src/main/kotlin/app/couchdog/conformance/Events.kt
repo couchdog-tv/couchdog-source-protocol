@@ -41,6 +41,9 @@ internal class Events(
             checks(source, log, source in quiet)
             testArrived(source, log, asked.getValue(source))
         }
+        standIn.read { standIn.noise }.takeIf { it > 0 }?.let {
+            report.note("$it batches came from something other than the connector (a token it was never given): refused, and not counted against it")
+        }
         report.check("events.strays", "§7", "Every batch it sent carried the events token, and was an EventBatch on a stream it was given") {
             standIn.read { standIn.strays.toList() }.forEach { expect(false) { it } }
         }
@@ -162,7 +165,9 @@ internal class Events(
                 if (again == null) {
                     expect(false) { "event $seq was sent, and isn't in its events" }
                 } else {
-                    expect(again.string("type") == event.string("type") && again.string("at") == event.string("at")) {
+                    // The same time however it's written (`…:00Z`, `…:00.000Z`).
+                    val sameTime = runCatching { Instant.parse(again.string("at")) == Instant.parse(event.string("at")) }.getOrDefault(false)
+                    expect(again.string("type") == event.string("type") && sameTime) {
                         "event $seq was sent as ${event.string("type")} at ${event.string("at")}, and reads as ${again.string("type")} at ${again.string("at")}"
                     }
                 }
