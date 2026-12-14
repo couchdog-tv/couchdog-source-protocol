@@ -223,6 +223,14 @@ internal class Reads(
             val imports = validObject(get("imports", "since" to since.toString()), "calls.json#/\$defs/Imports").objects("imports")
             for (i in imports) expect(!Instant.parse(i.string("at")).isBefore(since)) { "an import at ${i.string("at")}, before $since" }
         }
+        val until = since.plus(4, ChronoUnit.DAYS)
+        report.check(id("imports.until"), "§6.1", "GET imports?since=&until=: only what came in between") {
+            val imports = validObject(get("imports", "since" to since.toString(), "until" to until.toString()), "calls.json#/\$defs/Imports").objects("imports")
+            for (i in imports) {
+                val at = Instant.parse(i.string("at"))
+                expect(!at.isBefore(since) && at.isBefore(until)) { "an import at $at, outside $since to $until" }
+            }
+        }
         report.check(id("imports.bad-time"), "§6.6", "GET imports?since=yesterday (not a time) is bad_request") {
             refused(get("imports", "since" to "yesterday"), "bad_request")
         }

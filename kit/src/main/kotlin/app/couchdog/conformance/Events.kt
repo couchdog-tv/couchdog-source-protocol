@@ -129,6 +129,16 @@ internal class Events(
             val firstSeq = standIn.read { log.batches.firstOrNull()?.seqs?.firstOrNull() }
             expect(firstSeq == null || firstSeq == 1L || standIn.read { log.gone }) { "its stream's first batch started at $firstSeq: a new stream starts at 1" }
         }
+        report.check("${source.key}.events.kept", "§7", "It keeps its events for 7 days: none gone that were written since") {
+            if (quiet) skip("no events")
+            val (gone, before) = standIn.read { log.gone to log.goneBefore }
+            if (!gone) return@check
+            // Gone is right only for events older than 7 days, by the source's own clock (its time at pairing).
+            val keptFrom = standIn.read { standIn.pairedAt }.minus(java.time.Duration.ofDays(KEPT_DAYS))
+            expect(before != null && before.isBefore(keptFrom)) {
+                "it answered gone for events before one written at ${before ?: "(no time)"}, less than $KEPT_DAYS days before it paired: a source keeps them $KEPT_DAYS days"
+            }
+        }
         report.check("${source.key}.events.caught-up", "§7, §8", "Everything it wrote is taken, and its health's eventsSent says so") {
             if (quiet) skip("no events")
             var sent: Long? = null
@@ -185,6 +195,7 @@ internal class Events(
 
     private companion object {
         const val EVENTS_PAGE = 100
+        const val KEPT_DAYS = 7L
 
         /** Test events asked for on each stream: more than one, so a batch can be taken in part. */
         const val TESTS = 3

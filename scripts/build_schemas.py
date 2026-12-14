@@ -125,7 +125,8 @@ pairing = {
     },
     "Answer": obj({"token": TOKEN,
                    "sources": arr(obj({"key": KEY, "stream": S1, "roots": arr(S1, minItems=1)},
-                                      ["key", "stream", "roots"]), minItems=1)},
+                                      ["key", "stream", "roots"]), minItems=1),
+                   "pairedAt": TIME},
                   ["token", "sources"]),
 }
 

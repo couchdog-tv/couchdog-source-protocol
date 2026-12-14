@@ -224,7 +224,8 @@ class Kit(private val options: Options, private val report: Report) {
         token = answer.string("token")
         // Every stream at once, so no batch can find one registered and another not yet (answered not_ready till then).
         standIn.connectorToken = token
-        standIn.expect(answer.objects("sources").associate { sourceIdOf(it.string("key")!!) to it.string("stream")!! })
+        val pairedAt = answer.string("pairedAt")?.let { runCatching { java.time.Instant.parse(it) }.getOrNull() }
+        standIn.expect(answer.objects("sources").associate { sourceIdOf(it.string("key")!!) to it.string("stream")!! }, pairedAt)
         standIn.catchUp = ::catchUp
 
         report.check("pairing.answer-lost", "§5", "The same request again (an answer that was lost) gets the same answer") {
@@ -248,15 +249,16 @@ class Kit(private val options: Options, private val report: Report) {
      * How Couchdog catches up a gap in a stream (spec §7): its events after [after], up to [first]; answered `gone`,
      * what came into the library since [since] instead.
      */
-    private fun catchUp(sourceId: String, stream: String, after: Long, first: Long, since: java.time.Instant): StandIn.CatchUp {
+    private fun catchUp(sourceId: String, stream: String, after: Long, first: Long, since: java.time.Instant, until: java.time.Instant?): StandIn.CatchUp {
         val root = "/couchdog/v1/sources/$sourceId/"
         val events = mutableListOf<JsonObject>()
         var from = after
         while (from < first - 1) {
             val page = wire.call("GET", root + "events", timeouts.read, listOf("stream" to stream, "after" to "$from"), token)
             if (page.status == 410) {
-                val imports = wire.call("GET", root + "imports", timeouts.read, listOf("since" to since.toString()), token)
-                return StandIn.CatchUp.Gone(if (imports.ok) null else "after events answered gone, imports since $since answered $imports")
+                val query = listOfNotNull("since" to since.toString(), until?.let { "until" to it.toString() })
+                val imports = wire.call("GET", root + "imports", timeouts.read, query, token)
+                return StandIn.CatchUp.Gone(if (imports.ok) null else "after events answered gone, imports since $since${until?.let { " until $it" } ?: ""} answered $imports")
             }
             val json = page.json as? JsonObject ?: return StandIn.CatchUp.Failed("catching up after $after: $page")
             val got = json.objects("events")

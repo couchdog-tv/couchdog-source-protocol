@@ -10,6 +10,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.seconds
 
 /** The kit passes a connector that keeps to the spec, and fails one broken in each way it checks. */
@@ -17,8 +18,8 @@ class KitTest {
     private val quick = Timeouts(health = 700.milliseconds, read = 5.seconds, action = 5.seconds, retry = 2.seconds)
 
     /** A fake that sends its events again quickly, and is slow (when broken so) past what the kit waits for. */
-    private fun fake(breakages: Set<Breakage> = emptySet(), revision: Int = 1, pruned: Int = 0) =
-        FakeSource(breakages, slow = 3.seconds, revision = revision, retry = 50.milliseconds, pruned = pruned)
+    private fun fake(breakages: Set<Breakage> = emptySet(), revision: Int = 1, pruned: Int = 0, eventsAge: kotlin.time.Duration = kotlin.time.Duration.ZERO) =
+        FakeSource(breakages, slow = 3.seconds, revision = revision, retry = 50.milliseconds, pruned = pruned, eventsAge = eventsAge)
 
     /**
      * Runs the kit against [fake], and holds every run to the kit's two promises: it leaves no pairing behind, and
@@ -139,10 +140,11 @@ class KitTest {
 
     @Test
     fun `a connector that no longer keeps untaken events still gets its stream taken`() {
-        // Its first 50 events pruned: it sends from 51, the stand-in reads events after 0 (gone) and imports, and takes on.
-        val report = run(fake(pruned = 50))
+        // Its first 50 events, written 8 days ago by its clock, pruned: it sends from 51, the stand-in reads events after
+        // 0 (gone) and imports between, and takes on.
+        val report = run(fake(pruned = 50, eventsAge = 8.days))
         assertEquals(0, report.failed, report.results.filter { it.outcome == Outcome.FAIL }.toString())
-        for (id in listOf("shows.events.resent", "shows.events.delivery", "shows.events.caught-up", "shows.events.readable", "shows.events.test")) {
+        for (id in listOf("shows.events.resent", "shows.events.delivery", "shows.events.caught-up", "shows.events.readable", "shows.events.test", "shows.events.kept")) {
             assertEquals(listOf(Outcome.PASS), report.outcome(id), id)
         }
     }
@@ -161,6 +163,10 @@ class KitTest {
             return
         }
         val outcomes = report.outcome(breakage.fails)
+        if (breakage == Breakage.PRUNES_YOUNG) {
+            // The stand-in still recovers, as Couchdog would: keeping too little is the one thing wrong.
+            assertEquals(listOf("shows.events.kept"), report.results.filter { it.outcome == Outcome.FAIL }.map { it.id })
+        }
         assertTrue(Outcome.FAIL in outcomes, "${breakage.flag} should fail ${breakage.fails}, got $outcomes")
     }
 }
