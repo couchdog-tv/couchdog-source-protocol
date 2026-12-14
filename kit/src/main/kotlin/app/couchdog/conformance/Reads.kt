@@ -223,6 +223,14 @@ internal class Reads(
             val imports = validObject(get("imports", "since" to since.toString()), "calls.json#/\$defs/Imports").objects("imports")
             for (i in imports) expect(!Instant.parse(i.string("at")).isBefore(since)) { "an import at ${i.string("at")}, before $since" }
         }
+        val until = since.plus(4, ChronoUnit.DAYS)
+        report.check(id("imports.until"), "§6.1", "GET imports?since=&until=: only what came in between") {
+            val imports = validObject(get("imports", "since" to since.toString(), "until" to until.toString()), "calls.json#/\$defs/Imports").objects("imports")
+            for (i in imports) {
+                val at = Instant.parse(i.string("at"))
+                expect(!at.isBefore(since) && at.isBefore(until)) { "an import at $at, outside $since to $until" }
+            }
+        }
         report.check(id("imports.bad-time"), "§6.6", "GET imports?since=yesterday (not a time) is bad_request") {
             refused(get("imports", "since" to "yesterday"), "bad_request")
         }
@@ -238,8 +246,13 @@ internal class Reads(
         report.check(id("health"), "§8, §6.5", "GET health, within ${timeouts.health.inWholeMilliseconds} ms") {
             validObject(get("health", timeout = timeouts.health), "calls.json#/\$defs/Health")
         }
-        report.check(id("events"), "§7", "GET events?stream=&after=0: its stream's events, in order") {
-            val page = validObject(get("events", "stream" to source.stream, "after" to "0"), "calls.json#/\$defs/EventPage")
+        report.check(id("events"), "§7", "GET events?stream=&after=0: its stream's events, in order (or gone, for events it no longer keeps)") {
+            val answer = get("events", "stream" to source.stream, "after" to "0")
+            if (answer.status == 410) {
+                refused(answer, "gone")
+                return@check
+            }
+            val page = validObject(answer, "calls.json#/\$defs/EventPage")
             val seqs = page.objects("events").map { it.long("seq")!! }
             expect(seqs.size <= EVENTS_PAGE) { "${seqs.size} events in a page: at most $EVENTS_PAGE" }
             expect(seqs.zipWithNext().all { (a, b) -> b == a + 1 }) { "numbers not rising by one: $seqs" }

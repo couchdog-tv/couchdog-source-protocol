@@ -89,8 +89,8 @@ Couchdog with several connectors.
 2. **Someone enters the code in Couchdog**, with the connector's address. Over HTTPS, Couchdog shows the check of the
    certificate it sees and asks them to confirm it's the one the connector shows. Then Couchdog calls `POST
    /couchdog/pair` on the connector (`pairing.json#/$defs/Request`).
-3. **The connector answers** (`pairing.json#/$defs/Answer`) with the token Couchdog calls it with, and for each source
-   its event **stream** id and its root folders.
+3. **The connector answers** (`pairing.json#/$defs/Answer`) with the token Couchdog calls it with, for each source
+   its event **stream** id and its root folders, and `pairedAt`, its own time at pairing, which Couchdog keeps (§7).
 
 The request carries the code; Couchdog's own `instance` and address; the token the connector is to send events with;
 Couchdog's certificate fingerprint if its address is HTTPS (the connector pins it); the `SourceId` for each source
@@ -144,7 +144,7 @@ Under `/couchdog/v1/sources/{sourceId}/`. Schemas: `calls.json` (named below by 
 | `POST get` | `GetRequest` | `GetAnswer` |
 | `POST stop` | `StopRequest` | `Said` |
 | `GET disk` | | `Disk`, or `404` (`not_found`) when it can't say |
-| `GET imports?since=` | | `Imports`: what came into the library since then |
+| `GET imports?since=&until=` | | `Imports`: what came into the library since then (and before `until`, when given) |
 | `GET health` | | `Health` (§8) |
 | `GET upcoming?from=&to=` | | `UpcomingList`: what it expects to air or come out then |
 | `GET titles/{id}/files` | | `Files` |
@@ -242,12 +242,27 @@ Each source of a pairing has its own **stream** (its id from pairing). Events go
 at most 100 events in the order they happened. Answer: `EventAnswer`, `{taken}`.
 
 - **Sequence numbers** start at 1 in each stream and rise by one per event, never reused.
-- **`taken` is the last number Couchdog has taken in that stream, with none missing before it.** Couchdog takes
-  events in order from `taken + 1`; at a gap it stops and answers. It keeps `taken` across restarts.
+- **`taken` is the last number Couchdog has taken in that stream, with none missing before it** other than events the
+  source no longer kept (below). Couchdog takes events in order from `taken + 1`; at a gap inside a batch it stops and
+  answers, and a batch starting past `taken + 1` is caught up (below). It keeps `taken` across restarts.
 - **The source resends everything after `taken`, in order, until it's taken.** An event at or below `taken` is
   skipped, so a repeat does nothing and nothing arrives out of order. A delivery that fails (no answer, its token
   refused, Couchdog not ready, any error but `unknown_stream`) is tried again within a minute, and for as long as it
   fails; so is what a batch taken only in part left untaken.
+- **Events it no longer keeps** (Couchdog was away more than 7 days, or came back from a backup with a lower
+  `taken`): the source sends from the later of `taken + 1` and the earliest event it still keeps. Couchdog, given a
+  batch that starts past `taken + 1`, catches up:
+  - It reads `GET events?stream=&after=<taken>` and takes what it gets, in order.
+  - Answered `gone`, it reads `GET imports?since=&until=` instead: since the `at` of the last event it took (with
+    none taken, the source's `pairedAt`, or for a source that sent none, Couchdog's own time at pairing less an hour, a
+    margin for clocks), until the `at` of the batch's first event. All of them are the source's own times. Couchdog
+    never tells the same import's news twice: it keeps what it has told.
+  - Then, if it's still short of the batch (`gone`, or events that stopped short without it), it takes the stream from
+    the batch's first number (`taken` becomes that number less one), and says in the source's health that events
+    were lost.
+
+  Only imports are caught up across such a gap: anything else in it (files gone, renamed or replaced, a download
+  stuck) is lost, as with a new stream. So a gap never stops a stream for good.
 - **An event Couchdog can't read** (malformed, or of a type it knows but missing a field) is taken and skipped,
   logged, and never blocks the stream. A type it doesn't know is taken and ignored.
 - **A stream Couchdog doesn't know** (unpaired, replaced) is answered `unknown_stream`: the source stops sending on it.

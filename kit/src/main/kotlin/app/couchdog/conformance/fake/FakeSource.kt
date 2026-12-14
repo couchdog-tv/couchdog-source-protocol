@@ -116,6 +116,7 @@ enum class Breakage(val flag: String, val fails: String, val what: String) {
     IGNORES_TAKEN("ignores-taken", "events.after-taken", "it goes on after its last batch, whatever was taken"),
     EVENTS_SENT_WRONG("events-sent-wrong", "events.caught-up", "health's eventsSent is one too many"),
     EVENTS_PAGE_TOO_BIG("events-page-too-big", "events.readable", "the events read answers more than 100 in a page"),
+    PRUNES_YOUNG("prunes-young", "events.kept", "it no longer keeps its first 50 events, written minutes ago"),
     NO_TEST_EVENT("no-test-event", "events.test", "events/test answers, and writes no event"),
     KEY_NOT_REQUIRED("key-not-required", "actions.key-missing", "actions need no Idempotency-Key"),
     LONG_KEY_ACCEPTED("long-key-accepted", "actions.key-too-long", "an Idempotency-Key over 64 characters is taken"),
@@ -143,6 +144,13 @@ class FakeSource(
     private val revision: Int = 1,
     /** How soon it sends its events again after a failed delivery (spec §7: within a minute). */
     private val retry: Duration = 5.seconds,
+    /**
+     * How many of the shows' first events it no longer keeps by the time it delivers (as after Couchdog was away more
+     * than 7 days): it sends from the earliest it keeps, and answers `gone` for the rest (spec §7). Not a breakage.
+     */
+    private val pruned: Int = 0,
+    /** How long ago by its clock its first events were written (the shows' busy spell): past 7 days, pruning them is right. */
+    private val eventsAge: Duration = Duration.ZERO,
 ) {
     private fun broken(b: Breakage) = b in breakages
 
@@ -390,6 +398,8 @@ class FakeSource(
                 withStream(call) { _, stream ->
                     if (call.parameters["stream"] != stream.id) return@withStream call.error(409, "unknown_stream", "No stream ${call.parameters["stream"]} here")
                     val after = call.parameters["after"]?.toLongOrNull() ?: 0
+                    val earliest = synchronized(lock) { stream.log.firstOrNull()?.getValue("seq")?.jsonPrimitive?.long }
+                    if (earliest != null && after + 1 < earliest) return@withStream call.error(410, "gone", "Events before $earliest are no longer kept")
                     val (page, more) = synchronized(lock) {
                         val rest = stream.log.filter { it.getValue("seq").jsonPrimitive.long > after }
                         val page = if (broken(Breakage.EVENTS_PAGE_TOO_BIG)) rest else rest.take(EVENTS_PAGE)
@@ -513,11 +523,15 @@ class FakeSource(
             )
             // Something happens as soon as it's paired, as it would in a busy connector.
             // The shows have been busy, more than a page of events; the films have nothing until a test event.
-            streams["shows"]?.let { stream -> Data.events(sources.getValue("shows").titles, 120).forEach { write(stream, it) } }
+            streams["shows"]?.let { stream ->
+                Data.events(sources.getValue("shows").titles, 120, eventsAge).forEach { write(stream, it) }
+                repeat(if (broken(Breakage.PRUNES_YOUNG)) PRUNED_YOUNG else pruned) { stream.log.removeAt(0) }
+            }
             val answer = buildJsonObject {
                 // Placed so the token straddles where the kit cuts a quoted body short (160 characters): 20 of its characters before.
                 if (broken(Breakage.TOKEN_AT_CUT)) put("note", "x".repeat(120))
                 put("token", token)
+                put("pairedAt", now.toString())
                 putJsonArray("sources") {
                     ids.values.forEach { key ->
                         add(buildJsonObject { put("key", key); put("stream", streams.getValue(key).id); putJsonArray("roots") { add(JsonPrimitive(sources.getValue(key).root)) } })
@@ -814,7 +828,8 @@ class FakeSource(
             broken(Breakage.BAD_TIME_ACCEPTED) -> time(raw) ?: Instant.EPOCH
             else -> time(raw)
         } ?: return call.error(400, "bad_request", "since isn't a time")
-        val imports = Data.imports(s.titles).filter { !Instant.parse(it.string("at")).isBefore(since) }.map { i ->
+        val until = call.parameters["until"]?.let { time(it) ?: return call.error(400, "bad_request", "until isn't a time") }
+        val imports = Data.imports(s.titles).filter { val at = Instant.parse(it.string("at")); !at.isBefore(since) && (until == null || at.isBefore(until)) }.map { i ->
             when {
                 broken(Breakage.OFFSET_TIME) -> JsonObject(i + ("at" to JsonPrimitive(i.string("at")!!.replace("Z", "+00:00"))))
                 broken(Breakage.LOWERCASE_T) -> JsonObject(i + ("at" to JsonPrimitive(i.string("at")!!.replace("T", "t"))))
@@ -860,6 +875,7 @@ class FakeSource(
         const val DEFAULT_LIMIT = 500
         const val MAX_LIMIT = 1000
         const val EVENTS_PAGE = 100
+        const val PRUNED_YOUNG = 50
         const val MAX_KEY = 64
         const val TEST_EVENT_TAKES_MS = 50L
         const val SENDER_TICK_MS = 20L
@@ -945,9 +961,10 @@ private object Data {
     } + buildJsonObject { put("title", titles.last().id); put("at", now.minus(30, ChronoUnit.DAYS).toString()) }
 
     /** [count] events of a source: a download changing, an import, and files gone. */
-    fun events(titles: List<JsonObject>, count: Int): List<JsonObject> {
+    fun events(titles: List<JsonObject>, count: Int, age: Duration = Duration.ZERO): List<JsonObject> {
+        val start = now.minusSeconds(age.inWholeSeconds)
         return (0 until count).map { i ->
-            val at = now.plusSeconds(i.toLong()).toString()
+            val at = start.plusSeconds(i.toLong()).toString()
             val title = titles[i % titles.size]
             when (i % 3) {
                 0 -> buildJsonObject { put("at", at); put("type", "changed"); put("title", title.id) }

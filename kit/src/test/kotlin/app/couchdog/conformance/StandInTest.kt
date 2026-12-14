@@ -69,3 +69,22 @@ class StandInTest {
         assertEquals("unknown_stream", (answer.json as JsonObject)["error"]?.let { (it as JsonPrimitive).content })
     }
 }
+
+class StandInClockTest {
+    @Test
+    fun `a source that sent no pairedAt is read from an hour before this machine's time at pairing`() {
+        val standIn = StandIn("e".repeat(40))
+        val before = java.time.Instant.now()
+        standIn.expect(mapOf("kit-shows" to "shows-1"))
+        val gap = java.time.Duration.between(standIn.pairedAt, before)
+        assertTrue(gap >= java.time.Duration.ofMinutes(59) && gap <= java.time.Duration.ofMinutes(61), "$gap")
+    }
+
+    @Test
+    fun `a source's own pairedAt is kept as it said it`() {
+        val standIn = StandIn("e".repeat(40))
+        val said = java.time.Instant.parse("2026-12-13T20:00:00Z")
+        standIn.expect(mapOf("kit-shows" to "shows-1"), said)
+        assertEquals(said, standIn.pairedAt)
+    }
+}
