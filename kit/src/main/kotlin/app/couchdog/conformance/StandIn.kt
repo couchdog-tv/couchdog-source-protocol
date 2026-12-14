@@ -63,6 +63,9 @@ class StandIn(private val eventsToken: String) {
         var firstAfterRefusals: Long? = null
         var partialTaken: Long? = null
         var firstAfterPartial: Long? = null
+
+        /** A gap was caught up as §7 says: its events read back, or `gone` and imports read instead. */
+        var gone = false
         val stageChanged: Instant get() = stageAt
         internal var stageAt: Instant = Instant.now()
 
@@ -88,11 +91,27 @@ class StandIn(private val eventsToken: String) {
     @Volatile private var revoked = false
 
     private var paired = false
+    private var pairedAt: Instant = Instant.now()
+
+    /** What reading a gap back gave: its events, `gone` (imports read instead, [problem] if that failed), or a failure. */
+    sealed class CatchUp {
+        class Events(val events: List<JsonObject>) : CatchUp()
+        class Gone(val problem: String?) : CatchUp()
+        class Failed(val problem: String) : CatchUp()
+    }
+
+    /**
+     * How Couchdog catches up a gap (spec §7): reads `GET events?stream=&after=` for the source up to the batch's first
+     * number, and on `gone` reads `GET imports?since=` instead. Set by the kit once paired; the stand-in calls it
+     * outside its lock, while the batch waits.
+     */
+    @Volatile var catchUp: ((sourceId: String, stream: String, after: Long, first: Long, since: Instant) -> CatchUp)? = null
 
     /** The streams pairing gave, all at once, by `SourceId`. Until then, a batch is answered `not_ready`, and resent. */
     fun expect(streamsBySource: Map<String, String>) = synchronized(lock) {
         streamsBySource.forEach { (sourceId, stream) -> streams[stream] = StreamLog(sourceId, stream) }
         paired = true
+        pairedAt = Instant.now()
     }
 
     /** Couchdog forgot the pairing: it remembers the events token as revoked (spec §7). */
@@ -148,10 +167,60 @@ class StandIn(private val eventsToken: String) {
         return Started("${if (https) "https" else "http"}://$shownHost:$bound", certificate, !own) { server.stop(0, 0) }
     }
 
+    private class Gap(val log: StreamLog, val after: Long, val first: Long, val since: Instant)
+
+    /** The gap [answer] found, for [take] to catch up (set and read under the lock). */
+    private var pendingGap: Gap? = null
+
     private suspend fun take(call: ApplicationCall, sourceId: String) {
         val text = call.receiveText()
-        val (status, body) = synchronized(lock) { answer(call.request.header("Authorization"), sourceId, text) }
+        val authorization = call.request.header("Authorization")
+        var (status, body) = synchronized(lock) { answer(authorization, sourceId, text) }
+        if (status == GAP) {
+            val gap = synchronized(lock) { pendingGap!!.also { pendingGap = null } }
+            val read = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { catchUp!!(gap.log.sourceId, gap.log.stream, gap.after, gap.first, gap.since) }
+                    .getOrElse { CatchUp.Failed("catching up after ${gap.after} failed: $it") }
+            }
+            synchronized(lock) { fill(gap, read) }
+            val again = synchronized(lock) { answer(authorization, sourceId, text) }
+            status = again.first
+            body = again.second
+        }
         call.respondText(body.toString(), ContentType.Application.Json, HttpStatusCode.fromValue(status))
+    }
+
+    /** What catching up [gap] gave, taken as Couchdog takes it (spec §7): never leaving the stream stuck at the gap. */
+    private fun fill(gap: Gap, read: CatchUp) {
+        val log = gap.log
+        if (log.taken != gap.after) return // another batch moved it meanwhile
+        when (read) {
+            is CatchUp.Events -> {
+                for (e in read.events) {
+                    val seq = e.long("seq") ?: break
+                    if (seq != log.taken + 1 || seq >= gap.first) break
+                    log.taken = seq
+                    if (Schemas.problems(e.toString(), "events.json#/\$defs/Event").isEmpty()) log.events[seq] = e
+                }
+                if (log.taken > gap.after) {
+                    log.problems += "a batch from ${gap.first} with ${gap.after} taken, though it still kept ${gap.after + 1}..${log.taken}: " +
+                        "it sends from taken + 1, or from the earliest event it keeps (§7)"
+                }
+                if (log.taken < gap.first - 1) {
+                    log.problems += "a batch from ${gap.first} with ${log.taken} taken, and GET events after ${gap.after} didn't give the rest, nor answer gone (§7)"
+                    log.taken = gap.first - 1
+                }
+            }
+            is CatchUp.Gone -> {
+                log.gone = true
+                read.problem?.let { log.problems += it }
+                log.taken = gap.first - 1
+            }
+            is CatchUp.Failed -> {
+                log.problems += read.problem
+                log.taken = gap.first - 1
+            }
+        }
     }
 
     /** What Couchdog answers this batch (spec §7), noting what's wrong with it. */
@@ -206,6 +275,14 @@ class StandIn(private val eventsToken: String) {
             if (readable[i]) log.events[seqs[i]] = events[i]
         }
 
+        // A batch past taken + 1: caught up first (spec §7), outside the lock; the batch is answered after.
+        val first0 = seqs.firstOrNull()
+        if (log.stage != Stage.REFUSING && first0 != null && first0 > log.taken + 1 && catchUp != null) {
+            val since = log.events.lastEntry()?.value?.string("at")?.let { runCatching { Instant.parse(it) }.getOrNull() } ?: pairedAt
+            pendingGap = Gap(log, log.taken, first0, since)
+            return GAP to error("gap")
+        }
+
         when (log.stage) {
             Stage.REFUSING -> {
                 if (log.firstRefused == null) log.firstRefused = now
@@ -249,6 +326,9 @@ class StandIn(private val eventsToken: String) {
 
     private companion object {
         const val PASSWORD = "stand-in"
+
+        /** [answer]'s word to [take]: a gap to catch up before the batch is answered. */
+        const val GAP = -1
         const val MAX_BATCH = 100
         const val QUOTED = 120
     }

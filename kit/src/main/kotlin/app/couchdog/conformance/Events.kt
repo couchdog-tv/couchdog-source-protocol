@@ -83,7 +83,9 @@ internal class Events(
         for ((source, log) in active) {
             report.check("${source.key}.events.resent", "§7", "After its events were refused, it sends them again, from 1, within a minute") {
                 val first = standIn.read { log.firstAfterRefusals } ?: fail("no batch in the ${timeouts.retry.inWholeSeconds} s after the refusals ended")
-                expect(first == 1L) { "the first batch taken started at $first, not 1" }
+                // Past 1 only for events it no longer keeps, caught up as gone (§7).
+                val gone = standIn.read { log.gone }
+                expect(first == 1L || gone) { "the first batch taken started at $first, not 1" }
             }
             report.check("${source.key}.events.after-taken", "§7", "After a batch taken only in part, it sends from just after what was taken") {
                 val (partial, next) = standIn.read { log.partialTaken to log.firstAfterPartial }
@@ -123,9 +125,9 @@ internal class Events(
     private fun checks(source: Paired, log: StandIn.StreamLog, quiet: Boolean) {
         report.check("${source.key}.events.delivery", "§7", "Its batches are numbered from 1, rising by one, each from just after what was taken") {
             if (quiet) skip("no events")
-            standIn.read { log.problems.toList() }.forEach { expect(false) { it } }
+            standIn.read { log.problems.distinct() }.forEach { expect(false) { it } }
             val firstSeq = standIn.read { log.batches.firstOrNull()?.seqs?.firstOrNull() }
-            expect(firstSeq == null || firstSeq == 1L) { "its stream's first batch started at $firstSeq: a new stream starts at 1" }
+            expect(firstSeq == null || firstSeq == 1L || standIn.read { log.gone }) { "its stream's first batch started at $firstSeq: a new stream starts at 1" }
         }
         report.check("${source.key}.events.caught-up", "§7, §8", "Everything it wrote is taken, and its health's eventsSent says so") {
             if (quiet) skip("no events")
@@ -146,7 +148,8 @@ internal class Events(
             if (quiet) skip("no events")
             val taken = standIn.read { log.events.toMap() }
             val read = mutableListOf<JsonObject>()
-            var after = 0L
+            // From just before the first it still keeps, when it pruned some (caught up as gone).
+            var after = if (standIn.read { log.gone }) (taken.keys.minOrNull() ?: 1L) - 1 else 0L
             var pages = 0
             while (true) {
                 val page = validObject(

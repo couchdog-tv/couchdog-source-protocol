@@ -238,8 +238,13 @@ internal class Reads(
         report.check(id("health"), "§8, §6.5", "GET health, within ${timeouts.health.inWholeMilliseconds} ms") {
             validObject(get("health", timeout = timeouts.health), "calls.json#/\$defs/Health")
         }
-        report.check(id("events"), "§7", "GET events?stream=&after=0: its stream's events, in order") {
-            val page = validObject(get("events", "stream" to source.stream, "after" to "0"), "calls.json#/\$defs/EventPage")
+        report.check(id("events"), "§7", "GET events?stream=&after=0: its stream's events, in order (or gone, for events it no longer keeps)") {
+            val answer = get("events", "stream" to source.stream, "after" to "0")
+            if (answer.status == 410) {
+                refused(answer, "gone")
+                return@check
+            }
+            val page = validObject(answer, "calls.json#/\$defs/EventPage")
             val seqs = page.objects("events").map { it.long("seq")!! }
             expect(seqs.size <= EVENTS_PAGE) { "${seqs.size} events in a page: at most $EVENTS_PAGE" }
             expect(seqs.zipWithNext().all { (a, b) -> b == a + 1 }) { "numbers not rising by one: $seqs" }

@@ -248,6 +248,11 @@ at most 100 events in the order they happened. Answer: `EventAnswer`, `{taken}`.
   skipped, so a repeat does nothing and nothing arrives out of order. A delivery that fails (no answer, its token
   refused, Couchdog not ready, any error but `unknown_stream`) is tried again within a minute, and for as long as it
   fails; so is what a batch taken only in part left untaken.
+- **Events it no longer keeps** (Couchdog was away more than 7 days, or came back from a backup with a lower
+  `taken`): the source sends from the later of `taken + 1` and the earliest event it still keeps. Couchdog, given a
+  batch that starts past `taken + 1`, catches up with `GET events?stream=&after=<taken>`; answered `gone`, it reads
+  `GET imports?since=` from its last event (or from when the pairing started) instead, and then takes the stream from
+  the batch's first number (`taken` becomes that number less one). So a gap never stops a stream for good.
 - **An event Couchdog can't read** (malformed, or of a type it knows but missing a field) is taken and skipped,
   logged, and never blocks the stream. A type it doesn't know is taken and ignored.
 - **A stream Couchdog doesn't know** (unpaired, replaced) is answered `unknown_stream`: the source stops sending on it.

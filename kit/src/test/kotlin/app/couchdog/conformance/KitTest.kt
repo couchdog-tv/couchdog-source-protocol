@@ -17,8 +17,8 @@ class KitTest {
     private val quick = Timeouts(health = 700.milliseconds, read = 5.seconds, action = 5.seconds, retry = 2.seconds)
 
     /** A fake that sends its events again quickly, and is slow (when broken so) past what the kit waits for. */
-    private fun fake(breakages: Set<Breakage> = emptySet(), revision: Int = 1) =
-        FakeSource(breakages, slow = 3.seconds, revision = revision, retry = 50.milliseconds)
+    private fun fake(breakages: Set<Breakage> = emptySet(), revision: Int = 1, pruned: Int = 0) =
+        FakeSource(breakages, slow = 3.seconds, revision = revision, retry = 50.milliseconds, pruned = pruned)
 
     /**
      * Runs the kit against [fake], and holds every run to the kit's two promises: it leaves no pairing behind, and
@@ -135,6 +135,16 @@ class KitTest {
         val report = run(fake, options = { it.copy(actOn = listOf(ActOn("films", "tmdb", "70004"))) })
         assertTrue(report.cannotRun!!.contains("already keeps"))
         assertFalse(fake.changed, "the fake was changed")
+    }
+
+    @Test
+    fun `a connector that no longer keeps untaken events still gets its stream taken`() {
+        // Its first 50 events pruned: it sends from 51, the stand-in reads events after 0 (gone) and imports, and takes on.
+        val report = run(fake(pruned = 50))
+        assertEquals(0, report.failed, report.results.filter { it.outcome == Outcome.FAIL }.toString())
+        for (id in listOf("shows.events.resent", "shows.events.delivery", "shows.events.caught-up", "shows.events.readable", "shows.events.test")) {
+            assertEquals(listOf(Outcome.PASS), report.outcome(id), id)
+        }
     }
 
     @ParameterizedTest

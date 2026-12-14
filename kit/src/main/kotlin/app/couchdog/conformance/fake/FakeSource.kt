@@ -143,6 +143,11 @@ class FakeSource(
     private val revision: Int = 1,
     /** How soon it sends its events again after a failed delivery (spec §7: within a minute). */
     private val retry: Duration = 5.seconds,
+    /**
+     * How many of the shows' first events it no longer keeps by the time it delivers (as after Couchdog was away more
+     * than 7 days): it sends from the earliest it keeps, and answers `gone` for the rest (spec §7). Not a breakage.
+     */
+    private val pruned: Int = 0,
 ) {
     private fun broken(b: Breakage) = b in breakages
 
@@ -390,6 +395,8 @@ class FakeSource(
                 withStream(call) { _, stream ->
                     if (call.parameters["stream"] != stream.id) return@withStream call.error(409, "unknown_stream", "No stream ${call.parameters["stream"]} here")
                     val after = call.parameters["after"]?.toLongOrNull() ?: 0
+                    val earliest = synchronized(lock) { stream.log.firstOrNull()?.getValue("seq")?.jsonPrimitive?.long }
+                    if (earliest != null && after + 1 < earliest) return@withStream call.error(410, "gone", "Events before $earliest are no longer kept")
                     val (page, more) = synchronized(lock) {
                         val rest = stream.log.filter { it.getValue("seq").jsonPrimitive.long > after }
                         val page = if (broken(Breakage.EVENTS_PAGE_TOO_BIG)) rest else rest.take(EVENTS_PAGE)
@@ -513,7 +520,10 @@ class FakeSource(
             )
             // Something happens as soon as it's paired, as it would in a busy connector.
             // The shows have been busy, more than a page of events; the films have nothing until a test event.
-            streams["shows"]?.let { stream -> Data.events(sources.getValue("shows").titles, 120).forEach { write(stream, it) } }
+            streams["shows"]?.let { stream ->
+                Data.events(sources.getValue("shows").titles, 120).forEach { write(stream, it) }
+                repeat(pruned) { stream.log.removeAt(0) }
+            }
             val answer = buildJsonObject {
                 // Placed so the token straddles where the kit cuts a quoted body short (160 characters): 20 of its characters before.
                 if (broken(Breakage.TOKEN_AT_CUT)) put("note", "x".repeat(120))
