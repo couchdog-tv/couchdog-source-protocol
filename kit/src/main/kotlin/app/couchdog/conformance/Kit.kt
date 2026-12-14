@@ -1,0 +1,253 @@
+package app.couchdog.conformance
+
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
+import java.security.SecureRandom
+import java.util.Base64
+import java.util.UUID
+
+/** What a run is told: the connector's [address] and the [code] it shows, and how to pair with it. */
+data class Options(
+    val address: String,
+    val code: String,
+    /** The certificate check the connector shows, over HTTPS (§5). */
+    val check: String? = null,
+    /** Asks the person whether a certificate check is the one the connector shows (interactive runs only). */
+    val confirm: ((String) -> Boolean)? = null,
+    /** Couchdog's path space and its roots (§5): `/` holds every absolute path. */
+    val space: String = "library",
+    val roots: List<String> = listOf("/"),
+    /** The address the connector is told to send events to. This part of the kit takes none (see the README). */
+    val couchdogAddress: String = "http://couchdog-conformance-kit.invalid:8787",
+    /** How many of each source's titles are read one by one. */
+    val sample: Int = 5,
+    val timeouts: Timeouts = Timeouts(),
+)
+
+/** A source as paired: its key and kind from the handshake, the id the kit gave it, its stream and folders. */
+class Paired(val key: String, val kind: String, val pieces: Set<String>, val sourceId: String, val stream: String, val roots: List<String>)
+
+/**
+ * The conformance kit's run against one connector, as Couchdog meets it: its certificate (over HTTPS), its handshake,
+ * pairing, every core read and the reads of the pieces it lists, its tokens, and unpairing. Each check goes to
+ * [report]; a run that can't go on (no handshake, no pairing) stops, keeping what it found.
+ */
+class Kit(private val options: Options, private val report: Report) {
+    private val timeouts = options.timeouts
+    private val address = options.address.trimEnd('/')
+    private lateinit var wire: Wire
+    private var token: String? = null
+
+    /** Every token a pairing answer gave, whatever its check concluded: each is unpaired at the end. */
+    private val issued = linkedSetOf<String>()
+
+    fun run() {
+        try {
+            if (options.couchdogAddress.startsWith("https://")) {
+                // pairing.json needs Couchdog's certificate with an https address, and the kit has none to offer yet.
+                throw CannotRun("an https --couchdog-address isn't supported yet: give an http one")
+            }
+            val handshake = meet()
+            val paired = pair(handshake)
+            for (source in paired) Reads(wire, token!!, source, options, report).run()
+            tokens(paired.first())
+            unpair(paired.first())
+        } catch (e: CannotRun) {
+            report.cannotRun = e.message
+            report.note("The kit can't judge this connector: ${e.message}")
+        } catch (e: Stop) {
+            report.note("Stopped: ${e.message}")
+        } finally {
+            // Never leave a pairing behind, whatever happened: every token any pairing answer gave.
+            for (t in issued) runCatching { wire.call("DELETE", "/couchdog/pair", timeouts.read, token = t) }
+        }
+        report.section("Not checked by this part of the kit")
+        NOT_CHECKED.forEach { report.note("- $it") }
+    }
+
+    /** The connector's certificate (over HTTPS) and its handshake (§2, §3). */
+    private fun meet(): JsonObject {
+        report.section("Transport (§5)")
+        val pinned = if (address.startsWith("https://")) {
+            report.check("transport.certificate", "§5", "Its certificate's check is the one the connector shows") {
+                val der = certificateAt(address)
+                val check = certificateCheck(der)
+                report.note("The certificate's check, as Couchdog shows it: $check")
+                when {
+                    options.check != null -> if (!options.check.equals(check, ignoreCase = true)) {
+                        fail("the certificate's check is $check, not ${options.check}: the connector must show the first 8 characters of its certificate's SHA-256 in base32 (§5)")
+                    }
+                    options.confirm != null -> if (!options.confirm(check)) fail("not confirmed: the connector shows another check")
+                    else -> fail("over HTTPS, pass the check the connector shows with --check (the kit sees $check)")
+                }
+                sha256Hex(der)
+            } ?: throw Stop("the certificate wasn't confirmed, so nothing else can be trusted")
+        } else {
+            report.note("Plain HTTP: allowed on the same machine, the containers' own network or a tailnet; across a LAN, HTTPS (§5)")
+            null
+        }
+        wire = Wire(address, pinned)
+
+        report.section("Handshake (§2, §3)")
+        val handshake = report.check("handshake.answers", "§2", "GET /couchdog/source answers the handshake, with no token") {
+            validObject(wire.call("GET", "/couchdog/source", timeouts.read), "handshake.json")
+        } ?: throw Stop("no handshake")
+        report.check("handshake.keys", "§2", "Each source's key is unique") {
+            val keys = handshake.objects("sources").map { it.string("key")!! }
+            expect(keys.size == keys.toSet().size) { "keys repeat: $keys" }
+        }
+        // A connector newer than the kit isn't wrong (§3): the kit can't judge it, and says so.
+        val majors = report.check("handshake.versions", "§3", "Its versions read") { handshake.ints("protocol") to handshake.int("revision")!! }
+            ?: throw Stop("its versions can't be read")
+        if (1 !in majors.first) throw CannotRun("it speaks majors ${majors.first}, and this kit checks major 1: use a newer kit")
+        if (majors.second > REVISION) throw CannotRun("it's written to revision ${majors.second}, and this kit knows revision $REVISION: use a newer kit")
+        (majors.first - 1).takeIf { it.isNotEmpty() }?.let { report.note("It also lists majors $it, which this kit doesn't check: use a newer kit for those") }
+        report.check("handshake.stable", "§2", "Asked again, it's the same instance with the same sources") {
+            val again = validObject(wire.call("GET", "/couchdog/source", timeouts.read), "handshake.json")
+            expect(again.string("instance") == handshake.string("instance")) { "instance ${handshake.string("instance")}, then ${again.string("instance")}" }
+            val keys = { h: JsonObject -> h.objects("sources").map { it.string("key") }.toSet() }
+            expect(keys(again) == keys(handshake)) { "sources ${keys(handshake)}, then ${keys(again)}" }
+        }
+        return handshake
+    }
+
+    /** Pairing (§5), and what each refusal before it looks like: the code is used once, by the last request. */
+    private fun pair(handshake: JsonObject): List<Paired> {
+        report.section("Pairing (§5)")
+        val sources = handshake.objects("sources")
+        val keys = sources.map { it.string("key")!! }
+        val ours = UUID.randomUUID().toString()
+        val eventsToken = randomToken().also(report::secret)
+        val code = options.code
+        fun request(code: String, keys: List<String>, roots: List<String> = options.roots, instance: String = ours) = buildJsonObject {
+            put("code", code)
+            putJsonObject("couchdog") {
+                put("instance", instance)
+                put("address", options.couchdogAddress)
+            }
+            put("eventsToken", eventsToken)
+            putJsonArray("sources") {
+                keys.forEach { key -> add(buildJsonObject { put("key", key); put("sourceId", sourceIdOf(key)) }) }
+            }
+            putJsonObject("space") {
+                put("kind", options.space)
+                put("roots", buildJsonArray { roots.forEach { add(JsonPrimitive(it)) } })
+            }
+        }
+        fun post(body: JsonObject): Answer {
+            // The kit's own mistakes never read as the connector's.
+            Schemas.problems(body.toString(), "pairing.json#/\$defs/Request").takeIf { it.isNotEmpty() }?.let {
+                throw CannotRun("the kit's own pairing request isn't valid: ${it.joinToString("; ")}")
+            }
+            val answer = wire.call("POST", "/couchdog/pair", timeouts.read, body = body)
+            // Whatever the check makes of it, a token answered is a pairing made: kept to unpair, never shown.
+            if (answer.ok) ((answer.json as? JsonObject)?.get("token") as? JsonPrimitive)?.takeIf { it.isString }?.content?.let {
+                report.secret(it)
+                issued += it
+            }
+            return answer
+        }
+
+        val wrong = ((code.toIntOrNull() ?: 0) + 1).mod(1_000_000).toString().padStart(6, '0')
+        report.check("pairing.wrong-code", "§5", "A wrong code is refused") {
+            refused(post(request(wrong, keys)), "wrong_code")
+        }
+        report.check("pairing.unknown-source", "§5", "A source it doesn't have is refused, without using the code up") {
+            refused(post(request(code, keys + "couchdog-kit-nowhere")), "unknown_source")
+        }
+        report.check("pairing.path-mismatch", "§5", "Folders outside Couchdog's roots are refused, without using the code up") {
+            refused(post(request(code, keys, roots = listOf("/couchdog-kit-nowhere"))), "path_mismatch")
+        }
+        val asked = request(code, keys)
+        val answer = report.check("pairing.pairs", "§5", "The code pairs it: a token, and for each source a stream and its folders") {
+            val answer = post(asked)
+            if (answer.status == 401 || answer.status == 410) {
+                fail("$answer: the code was refused. Is it the one the connector shows now, and was it used up by a refusal above? (§5: a refusal for anything but the code doesn't use it)")
+            }
+            val json = validObject(answer, "pairing.json#/\$defs/Answer")
+            val answered = json.objects("sources")
+            expect(answered.map { it.string("key") }.sortedBy { it } == keys.sorted()) {
+                "it answered for ${answered.map { it.string("key") }}, asked for $keys"
+            }
+            val streams = answered.map { it.string("stream") }
+            expect(streams.size == streams.toSet().size) { "streams repeat: $streams" }
+            for (s in answered) for (root in s.strings("roots")) {
+                expect(insideRoots(root, options.roots)) {
+                    "${s.string("key")}'s folder $root isn't inside Couchdog's roots ${options.roots} (or steps through . or ..): that's path_mismatch"
+                }
+            }
+            json
+        } ?: throw Stop("not paired")
+        token = answer.string("token")
+
+        report.check("pairing.answer-lost", "§5", "The same request again (an answer that was lost) gets the same answer") {
+            val again = validObject(post(asked), "pairing.json#/\$defs/Answer")
+            expect(again.string("token") == answer.string("token")) { "another token" }
+            expect(again.objects("sources").toSet() == answer.objects("sources").toSet()) { "other sources: ${again["sources"]}" }
+        }
+        report.check("pairing.code-used-once", "§5", "The code is used once: another Couchdog can't pair with it") {
+            refused(post(request(code, keys, instance = UUID.randomUUID().toString())), "wrong_code")
+        }
+
+        val bySource = sources.associateBy { it.string("key")!! }
+        return answer.objects("sources").map { s ->
+            val key = s.string("key")!!
+            val described = bySource.getValue(key)
+            Paired(key, described.string("kind")!!, described.strings("pieces").toSet(), sourceIdOf(key), s.string("stream")!!, s.strings("roots"))
+        }
+    }
+
+    /** Who may call what (§5): a token, the token's own sources, nothing else. */
+    private fun tokens(source: Paired) {
+        report.section("Tokens (§5)")
+        val health = "/couchdog/v1/sources/${source.sourceId}/health"
+        report.check("auth.no-token", "§5", "A call without a token is refused") {
+            refused(wire.call("GET", health, timeouts.read), "unauthorized")
+        }
+        report.check("auth.wrong-token", "§5", "A call with a token it doesn't know is refused") {
+            refused(wire.call("GET", health, timeouts.read, token = randomToken()), "unauthorized")
+        }
+        report.check("auth.other-source", "§5", "A call for a source the token wasn't paired for is forbidden") {
+            refused(wire.call("GET", "/couchdog/v1/sources/couchdog-kit-unpaired/health", timeouts.read, token = token), "forbidden")
+        }
+    }
+
+    private fun unpair(source: Paired) {
+        report.section("Unpairing (§5)")
+        val old = token ?: return
+        report.check("pairing.unpair", "§5", "DELETE /couchdog/pair forgets the pairing, and its token is refused after") {
+            val answer = wire.call("DELETE", "/couchdog/pair", timeouts.read, token = old)
+            if (answer.status != 204) fail("$answer, expected 204")
+            issued -= old
+            token = null
+            refused(wire.call("GET", "/couchdog/v1/sources/${source.sourceId}/health", timeouts.read, token = old), "unauthorized")
+        }
+    }
+
+    companion object {
+        /** The revision of the spec this kit checks (§3). */
+        const val REVISION = 1
+
+        fun sourceIdOf(key: String) = "kit-$key"
+
+        private val random = SecureRandom()
+
+        fun randomToken(): String = ByteArray(32).also(random::nextBytes).let { Base64.getUrlEncoder().withoutPadding().encodeToString(it) }
+
+        val NOT_CHECKED = listOf(
+            "events, with a stand-in Couchdog taking them (§7): the next part of the kit",
+            "actions and their Idempotency-Key (§6.4), and pieces' actions answering unsupported: the part after",
+            "a code expiring after 10 minutes, a new code after 5 wrong ones, and at most 20 wrong codes an hour (§5)",
+            "adopting an id (cannot_adopt), and pairing again from the same Couchdog replacing the old pairing (§5)",
+            "pinning Couchdog's own certificate when its address is HTTPS (§5)",
+        )
+    }
+}
+
+/** The kit can't judge this connector (it's newer than the kit), or made a mistake of its own: the run exits 2. */
+class CannotRun(message: String) : Exception(message)
