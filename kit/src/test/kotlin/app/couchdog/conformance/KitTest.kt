@@ -35,7 +35,11 @@ class KitTest {
         val lines = mutableListOf<String>()
         try {
             val report = Report { lines += it }
-            Kit(options(Options(started.address, fake.code, check = check(started.check), timeouts = quick)), report).run()
+            val acting = Options(
+                started.address, fake.code, check = check(started.check), timeouts = quick,
+                mayAct = true, mayDelete = true, actOn = listOf(ActOn("films", "tmdb", "70004"), ActOn("shows", "tvdb", "300001")),
+            )
+            Kit(options(acting), report).run()
             if (!keepsPairings) assertEquals(0, fake.pairingCount, "pairings left behind")
             val shown = lines.joinToString("\n") + report.json()
             // Not even part of one: any 12 characters of a token in a row.
@@ -59,7 +63,10 @@ class KitTest {
             "shows.episodes.show", "films.disk", "shows.downloads.status", "films.qualities", "films.lookup", "shows.lookup-tvdb",
             "shows.unsupported", "films.unsupported", "shows.paths", "auth.other-source", "pairing.unpair", "shows.events.unreached",
             "shows.events.resent", "shows.events.after-taken", "shows.events.caught-up", "shows.events.readable", "films.events.test",
-            "films.events.after-taken", "events.strays")) {
+            "films.events.after-taken", "events.strays", "shows.actions.key-missing", "films.actions.key-too-long",
+            "shows.actions.unsupported", "films.actions.not-found", "shows.idempotency.repeat", "films.idempotency.conflict",
+            "shows.idempotency.concurrent", "films.act.get", "films.act.get.repeat", "shows.act.get.again", "shows.act.search",
+            "shows.act.rename", "shows.act.choose", "films.act.quality", "shows.act.stop", "films.act.stop", "films.act.delete")) {
             assertEquals(listOf(Outcome.PASS), report.outcome(id), id)
         }
     }
@@ -110,6 +117,15 @@ class KitTest {
         assertEquals(listOf(Outcome.FAIL), report.outcome("shows.events.delivery"))
         assertEquals(listOf(Outcome.PASS), report.outcome("shows.events.caught-up"))
         assertEquals(listOf(Outcome.PASS), report.outcome("shows.events.test"))
+    }
+
+    @Test
+    fun `without --may-act, nothing it sends changes anything`() {
+        val fake = fake()
+        val report = run(fake, options = { it.copy(mayAct = false, mayDelete = false, actOn = emptyList()) })
+        assertEquals(0, report.failed, report.results.filter { it.outcome == Outcome.FAIL }.toString())
+        assertFalse(fake.changed, "the fake was changed")
+        assertTrue(report.results.none { ".act." in it.id })
     }
 
     @ParameterizedTest

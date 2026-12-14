@@ -42,7 +42,10 @@ internal class Events(
             testArrived(source, log, asked.getValue(source))
         }
         standIn.read { standIn.noise }.takeIf { it > 0 }?.let {
-            report.note("$it batches came from something other than the connector (a token it was never given): refused, and not counted against it")
+            report.note(
+                "$it batches came with a token the stand-in never gave out: refused, and not counted against the connector. " +
+                    "If they're the connector's, it's sending the wrong events token, or none",
+            )
         }
         report.check("events.strays", "§7", "Every batch it sent carried the events token, and was an EventBatch on a stream it was given") {
             standIn.read { standIn.strays.toList() }.forEach { expect(false) { it } }

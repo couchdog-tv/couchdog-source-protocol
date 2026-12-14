@@ -37,6 +37,10 @@ data class Options(
     val couchdogHttps: Boolean = false,
     /** How long to wait for a connector's first events, when none have come by the time its reads are done. */
     val eventsWait: Duration = Duration.ZERO,
+    /** Whether the run may act: only on [actOn]'s titles, and deleting them only with [mayDelete] too. */
+    val mayAct: Boolean = false,
+    val actOn: List<ActOn> = emptyList(),
+    val mayDelete: Boolean = false,
     /** How many of each source's titles are read one by one. */
     val sample: Int = 5,
     val timeouts: Timeouts = Timeouts(),
@@ -73,6 +77,7 @@ class Kit(private val options: Options, private val report: Report) {
             val paired = pair(handshake)
             for (source in paired) Reads(wire, token!!, source, options, report).run()
             Events(wire, token!!, paired, standIn, couchdog!!.address, options, report).run()
+            Actions(wire, token!!, paired, options, report).run()
             tokens(paired.first())
             unpair(paired.first())
         } catch (e: CannotRun) {
@@ -277,7 +282,8 @@ class Kit(private val options: Options, private val report: Report) {
         fun randomToken(): String = ByteArray(32).also(random::nextBytes).let { Base64.getUrlEncoder().withoutPadding().encodeToString(it) }
 
         val NOT_CHECKED = listOf(
-            "actions and their Idempotency-Key (§6.4), and pieces' actions answering unsupported: the kit's next part",
+            "the actions that need a download in flight or files to act on: replace, delete-files, fix, control and follow (§6.2)",
+            "in_progress when the source is slow (the kit accepts it, or the first answer, for the same key sent twice at once), and keys kept 24 hours (§6.4)",
             "a code expiring after 10 minutes, a new code after 5 wrong ones, and at most 20 wrong codes an hour (§5)",
             "adopting an id (cannot_adopt), and pairing again from the same Couchdog replacing the old pairing (§5)",
             "a connector refusing a Couchdog certificate other than the one it pinned (§5)",
