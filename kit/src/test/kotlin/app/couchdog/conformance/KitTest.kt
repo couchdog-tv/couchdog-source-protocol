@@ -6,6 +6,7 @@ import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.EnumSource
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
@@ -14,12 +15,26 @@ import kotlin.time.Duration.Companion.seconds
 class KitTest {
     private val quick = Timeouts(health = 700.milliseconds, read = 5.seconds)
 
-    private fun run(fake: FakeSource, https: Boolean = false, check: (String?) -> String? = { it }): Report {
+    /**
+     * Runs the kit against [fake], and holds every run to the kit's two promises: it leaves no pairing behind, and
+     * never shows a token, in what it prints or in its JSON.
+     */
+    private fun run(
+        fake: FakeSource,
+        https: Boolean = false,
+        options: (Options) -> Options = { it },
+        check: (String?) -> String? = { it },
+        /** A connector that keeps a pairing it was told to forget: the one the kit can't help. */
+        keepsPairings: Boolean = false,
+    ): Report {
         val started = fake.start(https = https)
         val lines = mutableListOf<String>()
         try {
             val report = Report { lines += it }
-            Kit(Options(started.address, fake.code, check = check(started.check), timeouts = quick), report).run()
+            Kit(options(Options(started.address, fake.code, check = check(started.check), timeouts = quick)), report).run()
+            if (!keepsPairings) assertEquals(0, fake.pairingCount, "pairings left behind")
+            val shown = lines.joinToString("\n") + report.json()
+            for (token in fake.issued) assertFalse(token in shown, "a token was shown")
             return report
         } finally {
             started.stop()
@@ -51,15 +66,42 @@ class KitTest {
 
     @Test
     fun `over HTTPS, another check stops it before anything is sent`() {
-        val report = run(FakeSource(), https = true) { "AAAAAAAA" }
+        val report = run(FakeSource(), https = true, check = { "AAAAAAAA" })
         assertEquals(listOf(Outcome.FAIL), report.outcome("transport.certificate"))
         assertEquals(1, report.results.size)
+    }
+
+    @Test
+    fun `a connector written to a later revision is one the kit can't judge, not a failure`() {
+        val report = run(FakeSource(revision = 2))
+        assertTrue(report.cannotRun!!.contains("newer kit"))
+        assertEquals(0, report.failed)
+    }
+
+    @Test
+    fun `an https Couchdog address is refused before anything is sent`() {
+        val fake = FakeSource()
+        val report = run(fake, options = { it.copy(couchdogAddress = "https://couchdog.lan:8788") })
+        assertTrue(report.cannotRun != null)
+        assertTrue(report.results.isEmpty())
+    }
+
+    @Test
+    fun `paths are compared as Couchdog compares them`() {
+        assertTrue(insideRoots("/data/tv/Anime/x.mkv", listOf("/data/tv")))
+        assertFalse(insideRoots("/data/tv2/x.mkv", listOf("/data/tv")))
+        assertTrue(insideRoots("/anything", listOf("/")))
+        assertFalse(insideRoots("data/tv", listOf("/")))
+        assertFalse(insideRoots("""C:\Media\x.mkv""", listOf("/")))
+        assertTrue(insideRoots("d:/media/TV/x.mkv", listOf("""D:\Media""")))
+        assertFalse(insideRoots("/data/tv/../x.mkv", listOf("/data/tv")))
+        assertFalse(insideRoots("""D:\Media\..\x.mkv""", listOf("""D:\Media""")))
     }
 
     @ParameterizedTest
     @EnumSource(Breakage::class)
     fun `a broken connector fails the check for what's broken`(breakage: Breakage) {
-        val report = run(FakeSource(setOf(breakage), slow = 1500.milliseconds))
+        val report = run(FakeSource(setOf(breakage), slow = 1500.milliseconds), keepsPairings = breakage == Breakage.UNPAIR_KEEPS_TOKEN)
         val outcomes = report.outcome(breakage.fails)
         assertTrue(Outcome.FAIL in outcomes, "${breakage.flag} should fail ${breakage.fails}, got $outcomes")
     }

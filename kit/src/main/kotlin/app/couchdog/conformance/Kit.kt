@@ -43,18 +43,28 @@ class Kit(private val options: Options, private val report: Report) {
     private lateinit var wire: Wire
     private var token: String? = null
 
+    /** Every token a pairing answer gave, whatever its check concluded: each is unpaired at the end. */
+    private val issued = linkedSetOf<String>()
+
     fun run() {
         try {
+            if (options.couchdogAddress.startsWith("https://")) {
+                // pairing.json needs Couchdog's certificate with an https address, and the kit has none to offer yet.
+                throw CannotRun("an https --couchdog-address isn't supported yet: give an http one")
+            }
             val handshake = meet()
             val paired = pair(handshake)
             for (source in paired) Reads(wire, token!!, source, options, report).run()
             tokens(paired.first())
             unpair(paired.first())
+        } catch (e: CannotRun) {
+            report.cannotRun = e.message
+            report.note("The kit can't judge this connector: ${e.message}")
         } catch (e: Stop) {
             report.note("Stopped: ${e.message}")
         } finally {
-            // Never leave a pairing behind, whatever happened.
-            if (token != null) runCatching { wire.call("DELETE", "/couchdog/pair", timeouts.read, token = token) }
+            // Never leave a pairing behind, whatever happened: every token any pairing answer gave.
+            for (t in issued) runCatching { wire.call("DELETE", "/couchdog/pair", timeouts.read, token = t) }
         }
         report.section("Not checked by this part of the kit")
         NOT_CHECKED.forEach { report.note("- $it") }
@@ -91,14 +101,12 @@ class Kit(private val options: Options, private val report: Report) {
             val keys = handshake.objects("sources").map { it.string("key")!! }
             expect(keys.size == keys.toSet().size) { "keys repeat: $keys" }
         }
-        report.check("handshake.versions", "§3", "It speaks major version 1, at a revision this kit knows") {
-            val majors = handshake.ints("protocol")
-            val revision = handshake.int("revision")!!
-            if (1 !in majors) fail("it speaks majors $majors; this kit checks major 1")
-            if (revision > REVISION) fail("written to revision $revision; this kit knows revision $REVISION: use a newer kit")
-            (majors - 1).takeIf { it.isNotEmpty() }?.let { report.note("It also lists majors $it, which this kit doesn't check: use a newer kit for those") }
-            true
-        } ?: throw Stop("no version in common")
+        // A connector newer than the kit isn't wrong (§3): the kit can't judge it, and says so.
+        val majors = report.check("handshake.versions", "§3", "Its versions read") { handshake.ints("protocol") to handshake.int("revision")!! }
+            ?: throw Stop("its versions can't be read")
+        if (1 !in majors.first) throw CannotRun("it speaks majors ${majors.first}, and this kit checks major 1: use a newer kit")
+        if (majors.second > REVISION) throw CannotRun("it's written to revision ${majors.second}, and this kit knows revision $REVISION: use a newer kit")
+        (majors.first - 1).takeIf { it.isNotEmpty() }?.let { report.note("It also lists majors $it, which this kit doesn't check: use a newer kit for those") }
         report.check("handshake.stable", "§2", "Asked again, it's the same instance with the same sources") {
             val again = validObject(wire.call("GET", "/couchdog/source", timeouts.read), "handshake.json")
             expect(again.string("instance") == handshake.string("instance")) { "instance ${handshake.string("instance")}, then ${again.string("instance")}" }
@@ -114,7 +122,7 @@ class Kit(private val options: Options, private val report: Report) {
         val sources = handshake.objects("sources")
         val keys = sources.map { it.string("key")!! }
         val ours = UUID.randomUUID().toString()
-        val eventsToken = randomToken()
+        val eventsToken = randomToken().also(report::secret)
         val code = options.code
         fun request(code: String, keys: List<String>, roots: List<String> = options.roots, instance: String = ours) = buildJsonObject {
             put("code", code)
@@ -131,7 +139,19 @@ class Kit(private val options: Options, private val report: Report) {
                 put("roots", buildJsonArray { roots.forEach { add(JsonPrimitive(it)) } })
             }
         }
-        fun post(body: JsonObject) = wire.call("POST", "/couchdog/pair", timeouts.read, body = body)
+        fun post(body: JsonObject): Answer {
+            // The kit's own mistakes never read as the connector's.
+            Schemas.problems(body.toString(), "pairing.json#/\$defs/Request").takeIf { it.isNotEmpty() }?.let {
+                throw CannotRun("the kit's own pairing request isn't valid: ${it.joinToString("; ")}")
+            }
+            val answer = wire.call("POST", "/couchdog/pair", timeouts.read, body = body)
+            // Whatever the check makes of it, a token answered is a pairing made: kept to unpair, never shown.
+            if (answer.ok) ((answer.json as? JsonObject)?.get("token") as? JsonPrimitive)?.takeIf { it.isString }?.content?.let {
+                report.secret(it)
+                issued += it
+            }
+            return answer
+        }
 
         val wrong = ((code.toIntOrNull() ?: 0) + 1).mod(1_000_000).toString().padStart(6, '0')
         report.check("pairing.wrong-code", "§5", "A wrong code is refused") {
@@ -157,7 +177,9 @@ class Kit(private val options: Options, private val report: Report) {
             val streams = answered.map { it.string("stream") }
             expect(streams.size == streams.toSet().size) { "streams repeat: $streams" }
             for (s in answered) for (root in s.strings("roots")) {
-                expect(options.roots.any { inside(root, it) }) { "${s.string("key")}'s folder $root isn't inside Couchdog's roots ${options.roots}: that's path_mismatch" }
+                expect(insideRoots(root, options.roots)) {
+                    "${s.string("key")}'s folder $root isn't inside Couchdog's roots ${options.roots} (or steps through . or ..): that's path_mismatch"
+                }
             }
             json
         } ?: throw Stop("not paired")
@@ -200,7 +222,8 @@ class Kit(private val options: Options, private val report: Report) {
         val old = token ?: return
         report.check("pairing.unpair", "§5", "DELETE /couchdog/pair forgets the pairing, and its token is refused after") {
             val answer = wire.call("DELETE", "/couchdog/pair", timeouts.read, token = old)
-            if (!answer.ok) fail("$answer, expected 204")
+            if (answer.status != 204) fail("$answer, expected 204")
+            issued -= old
             token = null
             refused(wire.call("GET", "/couchdog/v1/sources/${source.sourceId}/health", timeouts.read, token = old), "unauthorized")
         }
@@ -225,3 +248,6 @@ class Kit(private val options: Options, private val report: Report) {
         )
     }
 }
+
+/** The kit can't judge this connector (it's newer than the kit), or made a mistake of its own: the run exits 2. */
+class CannotRun(message: String) : Exception(message)

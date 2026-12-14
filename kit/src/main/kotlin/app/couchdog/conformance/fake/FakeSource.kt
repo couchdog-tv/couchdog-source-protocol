@@ -2,7 +2,7 @@ package app.couchdog.conformance.fake
 
 import app.couchdog.conformance.Schemas
 import app.couchdog.conformance.certificateCheck
-import app.couchdog.conformance.inside
+import app.couchdog.conformance.insideRoots
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
@@ -88,6 +88,11 @@ enum class Breakage(val flag: String, val fails: String, val what: String) {
     NO_AUTH("no-auth", "auth.no-token", "calls need no token"),
     ANY_SOURCE("any-source", "auth.other-source", "a token reaches any source id"),
     UNPAIR_KEEPS_TOKEN("unpair-keeps-token", "pairing.unpair", "unpairing keeps the token"),
+    UNPAIR_200("unpair-200", "pairing.unpair", "unpairing answers 200, not 204"),
+    HUGE_IDS("huge-ids", "titles.all", "a title's id is past 2147483647"),
+    FRACTION_IDS("fraction-ids", "titles.all", "ids are written 3.0"),
+    LOWERCASE_T("lowercase-t", "imports", "imports' times have a lower case t"),
+    DOT_PATH("dot-path", "paths", "a file's path steps through .."),
 }
 
 /**
@@ -95,7 +100,12 @@ enum class Breakage(val flag: String, val fails: String, val what: String) {
  * kit's tests run against it, and `couchdog-conformance fake-source` serves it so a connector's author can see a run
  * pass, or fail in one way. Its titles are made up; it keeps everything in memory.
  */
-class FakeSource(private val breakages: Set<Breakage> = emptySet(), private val slow: Duration = 6.seconds) {
+class FakeSource(
+    private val breakages: Set<Breakage> = emptySet(),
+    private val slow: Duration = 6.seconds,
+    /** The spec's revision it says it's written to: a later one than the kit knows is the kit's to say it can't judge. */
+    private val revision: Int = 1,
+) {
     private fun broken(b: Breakage) = b in breakages
 
     private val instance = UUID.randomUUID().toString()
@@ -115,6 +125,12 @@ class FakeSource(private val breakages: Set<Breakage> = emptySet(), private val 
     /** A used code's request and answer, for the same request again (an answer that was lost). */
     private class Used(val code: String, val instance: String, val at: Instant, val request: JsonObject, val answer: JsonObject)
     private var used: Used? = null
+
+    /** Every token it has answered a pairing with: the kit's tests check none is ever shown. */
+    val issued = java.util.concurrent.CopyOnWriteArrayList<String>()
+
+    /** How many pairings it keeps: the kit's tests check the kit leaves none. */
+    val pairingCount: Int get() = synchronized(lock) { pairings.size }
 
     private class Pairing(val instance: String, val token: String, val sources: Map<String, String>, val streams: Map<String, String>)
     private val pairings = mutableListOf<Pairing>()
@@ -161,7 +177,11 @@ class FakeSource(private val breakages: Set<Breakage> = emptySet(), private val 
                 if (p != null && !broken(Breakage.UNPAIR_KEEPS_TOKEN)) pairings.remove(p)
                 p != null
             }
-            if (removed) call.respond(HttpStatusCode.NoContent) else call.error(401, "unauthorized")
+            when {
+                !removed -> call.error(401, "unauthorized")
+                broken(Breakage.UNPAIR_200) -> call.json(buildJsonObject { put("said", "Unpaired") })
+                else -> call.respond(HttpStatusCode.NoContent)
+            }
         }
         route("/couchdog/v1/sources/{sourceId}") {
             get("titles") { withSource(call) { s -> titles(call, s) } }
@@ -187,6 +207,7 @@ class FakeSource(private val breakages: Set<Breakage> = emptySet(), private val 
                     val t = title(call, s) ?: return@withSource
                     val files = Data.files(t).toMutableList()
                     if (broken(Breakage.PATH_OUTSIDE_ROOTS)) files += buildJsonObject { put("id", 999); put("path", "/data/elsewhere/x.mkv"); put("sizeBytes", 1) }
+                    if (broken(Breakage.DOT_PATH)) files += buildJsonObject { put("id", 998); put("path", "${s.root}/../elsewhere/x.mkv"); put("sizeBytes", 1) }
                     call.json(buildJsonObject { put("files", JsonArray(files)) })
                 }
             }
@@ -262,7 +283,7 @@ class FakeSource(private val breakages: Set<Breakage> = emptySet(), private val 
 
     private fun handshake() = buildJsonObject {
         putJsonArray("protocol") { add(JsonPrimitive(1)) }
-        if (!broken(Breakage.HANDSHAKE_NO_REVISION)) put("revision", 1)
+        if (!broken(Breakage.HANDSHAKE_NO_REVISION)) put("revision", revision)
         put("instance", instance)
         put("name", "Fake connector")
         putJsonArray("sources") {
@@ -314,7 +335,7 @@ class FakeSource(private val breakages: Set<Breakage> = emptySet(), private val 
                 return@synchronized Triple(400, "unknown_source", "No source ${unknown.joinToString()} here")
             }
             val roots = request.getValue("space").jsonObject.getValue("roots").jsonArray.map { it.jsonPrimitive.content }
-            val outside = keys.mapNotNull { sources[it]?.root }.filter { root -> roots.none { inside(root, it) } }
+            val outside = keys.mapNotNull { sources[it]?.root }.filter { root -> !insideRoots(root, roots) }
             if (outside.isNotEmpty() && !broken(Breakage.PATH_MISMATCH_IGNORED)) {
                 return@synchronized Triple(409, "path_mismatch", "${outside.joinToString()} isn't in Couchdog's folders (${roots.joinToString()})")
             }
@@ -326,6 +347,7 @@ class FakeSource(private val breakages: Set<Breakage> = emptySet(), private val 
             // Pairing again from the same Couchdog replaces the old pairing.
             pairings.removeAll { it.instance == from }
             val token = if (broken(Breakage.SHORT_TOKEN)) "short-token-1234" else newToken()
+            issued += token
             val ids = asks.filter { it.getValue("key").jsonPrimitive.content in sources }
                 .associate { it.getValue("sourceId").jsonPrimitive.content to it.getValue("key").jsonPrimitive.content }
             val streams = ids.values.associateWith { "$it-${++streamCount}" }
@@ -413,7 +435,13 @@ class FakeSource(private val breakages: Set<Breakage> = emptySet(), private val 
     }
 
     /** A title as it's sent: its ids' values as numbers, when broken so. */
-    private fun shown(t: JsonObject): JsonObject = if (!broken(Breakage.NUMERIC_IDS)) t else
+    private fun shown(t: JsonObject): JsonObject = when {
+        broken(Breakage.HUGE_IDS) && t.id == 21 -> JsonObject(t + ("id" to JsonPrimitive(3_000_000_000L)))
+        broken(Breakage.FRACTION_IDS) -> JsonObject(t + ("id" to JsonPrimitive(t.id.toDouble())))
+        else -> numericIds(t)
+    }
+
+    private fun numericIds(t: JsonObject): JsonObject = if (!broken(Breakage.NUMERIC_IDS)) t else
         JsonObject(t + ("ids" to JsonObject(t.ids.mapValues { (_, v) -> v.toLongOrNull()?.let(::JsonPrimitive) ?: JsonPrimitive(v) })))
 
     private suspend fun title(call: ApplicationCall, s: Source): JsonObject? {
@@ -433,7 +461,11 @@ class FakeSource(private val breakages: Set<Breakage> = emptySet(), private val 
             else -> time(raw)
         } ?: return call.error(400, "bad_request", "since isn't a time")
         val imports = Data.imports(s.titles).filter { !Instant.parse(it.string("at")).isBefore(since) }.map { i ->
-            if (broken(Breakage.OFFSET_TIME)) JsonObject(i + ("at" to JsonPrimitive(i.string("at")!!.replace("Z", "+00:00")))) else i
+            when {
+                broken(Breakage.OFFSET_TIME) -> JsonObject(i + ("at" to JsonPrimitive(i.string("at")!!.replace("Z", "+00:00"))))
+                broken(Breakage.LOWERCASE_T) -> JsonObject(i + ("at" to JsonPrimitive(i.string("at")!!.replace("T", "t"))))
+                else -> i
+            }
         }
         call.json(buildJsonObject { put("imports", JsonArray(imports)) })
     }

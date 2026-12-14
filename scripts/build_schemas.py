@@ -28,9 +28,11 @@ S = {"type": "string"}
 S1 = {"type": "string", "minLength": 1}
 B = {"type": "boolean"}
 I = {"type": "integer"}
-ID = {"type": "integer", "minimum": 1}
+# A source's own id: what Couchdog and the *arr apps read as a 32-bit integer (SPEC §4).
+ID = {"type": "integer", "minimum": 1, "maximum": 2147483647}
+SEQ = {"type": "integer", "minimum": 1}
 N0 = {"type": "integer", "minimum": 0}
-TIME = {"type": "string", "format": "date-time", "pattern": "Z$"}
+TIME = {"type": "string", "format": "date-time", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?Z$"}
 DATE = {"type": "string", "format": "date"}
 URL = {"type": "string", "format": "uri", "pattern": "^https?://"}
 TOKEN = {"type": "string", "minLength": 32}
@@ -173,7 +175,7 @@ KNOWN = ["imported", "stuck", "changed", "files_gone", "files_renamed", "files_r
 
 
 def event(kind, props, required=()):
-    return obj({"seq": ID, "at": TIME, "type": {"const": kind}, **props}, ["seq", "at", "type", *required])
+    return obj({"seq": SEQ, "at": TIME, "type": {"const": kind}, **props}, ["seq", "at", "type", *required])
 
 
 move = obj({"from": S1, "to": S1}, ["from", "to"])
@@ -188,7 +190,7 @@ events = {
         event("files_gone", {"paths": arr(S1, minItems=1)}, ["paths"]),
         event("files_renamed", {"renames": arr(move, minItems=1)}, ["renames"]),
         event("files_replaced", {"replacements": arr(move, minItems=1)}, ["replacements"]),
-        {**obj({"seq": ID, "at": TIME, "type": {"type": "string", "pattern": "^[a-z_]+$", "not": {"enum": KNOWN}}},
+        {**obj({"seq": SEQ, "at": TIME, "type": {"type": "string", "pattern": "^[a-z_]+$", "not": {"enum": KNOWN}}},
                ["seq", "at", "type"]),
          "description": "A type from a later revision: taken for its number, otherwise ignored."},
     ]},

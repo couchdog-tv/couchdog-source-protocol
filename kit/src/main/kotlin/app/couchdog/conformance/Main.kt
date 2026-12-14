@@ -32,8 +32,11 @@ and unpairs.
 
 fun main(args: Array<String>) {
     if (args.firstOrNull() == "fake-source") return fakeSource(args.drop(1))
-    val flags = parse(args.toList(), switches = setOf("ci", "help"))
-    if (flags == null || "help" in flags || flags["address"] == null || flags["code"] == null) {
+    val flags = parse(args.toList(), switches = setOf("ci", "help"), values = setOf("address", "code", "check", "roots", "space", "couchdog-address", "sample", "json"))
+    val sample = flags?.get("sample")?.let { it.toIntOrNull()?.takeIf { n -> n >= 1 } ?: -1 } ?: 5
+    if (flags == null || "help" in flags || flags["address"] == null || flags["code"] == null || sample < 1 ||
+        flags["space"]?.let { it !in setOf("library", "media_server") } == true
+    ) {
         System.err.println(usage())
         exitProcess(2)
     }
@@ -54,19 +57,31 @@ fun main(args: Array<String>) {
         space = flags["space"] ?: "library",
         roots = flags["roots"]?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() } ?: listOf("/"),
         couchdogAddress = flags["couchdog-address"] ?: Options("", "").couchdogAddress,
-        sample = flags["sample"]?.toIntOrNull() ?: 5,
+        sample = sample,
     )
     // "§" as "spec ", so it reads the same in any console's code page.
     val report = Report { println(it.replace("§", "spec ")) }
     println("Couchdog conformance kit (major 1, revision ${Kit.REVISION}) against ${options.address}")
-    Kit(options, report).run()
-    println("\n${report.summary()}")
+    try {
+        Kit(options, report).run()
+    } catch (e: Exception) {
+        // A mistake of the kit's own: what it found so far still stands, and the run says it couldn't finish.
+        report.cannotRun = "the kit failed: $e"
+        System.err.println(report.scrub("The kit failed: ${e.stackTraceToString()}"))
+    }
+    println("\n${report.summary()}${report.cannotRun?.let { ". The kit couldn't judge the connector: ${report.scrub(it)}" } ?: ""}")
     flags["json"]?.let { File(it).writeText(report.json()) }
-    exitProcess(if (report.failed > 0) 1 else 0)
+    exitProcess(
+        when {
+            report.cannotRun != null -> 2
+            report.failed > 0 -> 1
+            else -> 0
+        },
+    )
 }
 
 private fun fakeSource(args: List<String>) {
-    val flags = parse(args, switches = setOf("https")) ?: run {
+    val flags = parse(args, switches = setOf("https"), values = setOf("port", "break")) ?: run {
         System.err.println(usage())
         exitProcess(2)
     }
@@ -85,8 +100,8 @@ private fun fakeSource(args: List<String>) {
     Thread.currentThread().join()
 }
 
-/** `--name value` and `--switch` arguments; null when they don't parse. */
-private fun parse(args: List<String>, switches: Set<String>): Map<String, String>? {
+/** `--name value` and `--switch` arguments; null when they don't parse, or name an option there isn't. */
+private fun parse(args: List<String>, switches: Set<String>, values: Set<String>): Map<String, String>? {
     val out = mutableMapOf<String, String>()
     var i = 0
     while (i < args.size) {
@@ -95,6 +110,7 @@ private fun parse(args: List<String>, switches: Set<String>): Map<String, String
             out[name] = ""
             i += 1
         } else {
+            if (name !in values) return null
             out[name] = args.getOrNull(i + 1) ?: return null
             i += 2
         }

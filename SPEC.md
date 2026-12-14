@@ -18,8 +18,10 @@ Words: **Couchdog** is the household's server. A **connector** is one program at
   download `state` reads as "can't say", an unknown `error` is read by its HTTP status (§6.6). A source whose `kind`,
   `speed` or `gives` Couchdog doesn't recognise isn't used, and Couchdog says so in its health ("needs a newer
   Couchdog").
-- **Times** are RFC 3339 in UTC with `Z` (`2026-12-13T20:15:00Z`; fractions of a second allowed). **Dates** (a release,
-  an air date) are `YYYY-MM-DD`. In a query string, a time is percent-encoded like any value. **Sizes** are bytes.
+- **Times** are RFC 3339 in UTC, with an upper case `T` and `Z` (`2026-12-13T20:15:00Z`; fractions of a second
+  allowed). **Dates** (a release, an air date) are `YYYY-MM-DD`. In a query string, a time is percent-encoded like any
+  value. **Sizes** are bytes.
+- **Integers** are written without a fraction or an exponent (`12`, never `12.0`).
 - Every body is sent with `Content-Type: application/json`, errors included.
 
 ## 2. The handshake
@@ -60,8 +62,9 @@ a connector is recognised on the network. It says nothing secret. Answer: `hands
 
 ## 4. Ids
 
-- **A source's own ids** for titles, episodes, files and queue items are positive integers that never change. A
-  source whose own ids aren't numbers keeps a numbering of its own.
+- **A source's own ids** for titles, episodes, files and queue items are integers from 1 to 2147483647 (32 bits, as
+  Couchdog and the \*arr apps read them) that never change. A source whose own ids aren't such numbers keeps a
+  numbering of its own.
 - **A title is named across sources by `ids`**: a map from a catalogue's name to the title's id there, always a
   non-empty string: `{"tmdb": "1399", "tvdb": "121361", "imdb": "tt0944947"}`. Names defined now: `tmdb` and `tvdb`
   (digits) and `imdb` (`tt` and digits). Another catalogue is added in a revision by name (lowercase letters and
@@ -109,8 +112,9 @@ Rules:
 - **Path space**: Couchdog names the space every path is in (`library`: its own folders; `media_server`: the paths its
   media server lists) and its root folders there. The connector maps its own paths into that space. Each root folder
   it answers with must be one of Couchdog's roots or inside one, by whole path segments (`/data/tv/Anime` is inside
-  `/data/tv`; `/data/tv2` isn't), else `path_mismatch`, naming the folder. Couchdog ignores, and logs, any path a
-  connector later sends that isn't inside the roots it answered with.
+  `/data/tv`; `/data/tv2` isn't), else `path_mismatch`, naming the folder. Every path is absolute in its space
+  (`/data/tv`, or on Windows `D:\Media\TV`, either slash, its letters' case not counting), and never has a `.` or `..`
+  segment. Couchdog ignores, and logs, any path a connector later sends that isn't inside the roots it answered with.
 - **Tokens** are sent as `Authorization: Bearer <token>`, at least 32 characters, random. One pair per pairing. The
   connector refuses a call for a `SourceId` its token wasn't paired for (`forbidden`), and Couchdog refuses events for
   one.
@@ -118,8 +122,8 @@ Rules:
   HTTPS: each side keeps the other's certificate from pairing and refuses any other. Nothing in this protocol is meant
   to be reachable from the internet.
 - **Unpairing**: Couchdog calls `DELETE /couchdog/pair` with the pairing's token, and the connector forgets the
-  tokens and streams, answering `204`; that token is `unauthorized` from then on. Unpaired on the connector's side (its own page), it does the same; Couchdog learns it from a
-  `401` and says so in the source's health.
+  tokens and streams, answering `204`; that token is `unauthorized` from then on. Unpaired on the connector's side (its
+  own page), it does the same; Couchdog learns it from a `401` and says so in the source's health.
 - Pairing errors (`Error`, §6.6): `wrong_code` (401), `code_expired` (410), `too_many` (429), `unknown_source` (400),
   `cannot_adopt` (409), `path_mismatch` (409).
 
@@ -172,7 +176,8 @@ Under `/couchdog/v1/sources/{sourceId}/`. Schemas: `calls.json` (named below by 
 | `follows_tvdb` | `GET lookup?tvdb=` → `FoundList`; `POST follow` `Follow` → `GetAnswer` (a show by TheTVDB's numbering, specials included) |
 
 `Said` is `{said, details?}`: words for the person, and anything worth passing on. A source without a piece answers
-its calls `unsupported`.
+its calls `unsupported`. `GET lookup` is two pieces' call, told apart by its query: with `q`, it's `finds_titles`'s;
+with `tvdb`, `follows_tvdb`'s.
 
 ### 6.3 Downloads
 

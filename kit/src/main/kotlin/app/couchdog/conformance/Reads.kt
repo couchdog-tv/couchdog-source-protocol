@@ -66,7 +66,6 @@ internal class Reads(
             inOrder(got, after ?: 0, all.lastOrNull()?.int("id"))
             all += got
             val next = page.int("next") ?: break
-            if (got.isEmpty()) fail("a page with no titles, and next $next")
             if (after != null && next <= after) fail("pages go back on themselves: next $next after $after")
             after = next
             if (++pages > MAX_PAGES) fail("more than $MAX_PAGES pages")
@@ -252,8 +251,7 @@ internal class Reads(
         report.check(id("paths"), "§5", "Every path it sends is inside the folders it paired with (${source.roots.joinToString()})") {
             if (paths.isEmpty()) skip("it sent no paths")
             for ((where, path) in paths) {
-                expect(source.roots.any { inside(path, it) }) { "$where, $path, isn't inside ${source.roots}" }
-                expect(path.split('/').none { it == "." || it == ".." }) { "$where, $path, steps through . or .." }
+                expect(insideRoots(path, source.roots)) { "$where, $path, isn't inside ${source.roots}, or steps through . or .." }
             }
         }
     }

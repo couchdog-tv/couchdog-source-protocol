@@ -3,9 +3,9 @@ package app.couchdog.conformance
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -74,18 +74,51 @@ fun Checking.refused(answer: Answer, error: String, vararg alsoFine: String) {
     expect(named in allowed) { "$answer naming $named, expected ${allowed.joinToString(" or ")}" }
 }
 
-// Reading what's already been checked against its schema.
-fun JsonObject.int(key: String): Int? = (get(key) as? JsonPrimitive)?.intOrNull
-fun JsonObject.long(key: String): Long? = (get(key) as? JsonPrimitive)?.longOrNull
+// Reading what's already been checked against its schema. An integer the schemas take but Couchdog can't read as one
+// (`12.0`, or past 32 bits) fails the check, naming it, rather than the kit.
+fun JsonObject.int(key: String): Int? = long(key)?.let {
+    if (it !in Int.MIN_VALUE..Int.MAX_VALUE) throw CheckFailed("$key is $it, past 2147483647 (§4)")
+    it.toInt()
+}
+
+fun JsonObject.long(key: String): Long? {
+    val value = get(key) as? JsonPrimitive ?: return null
+    if (value is JsonNull) return null
+    return value.longOrNull ?: throw CheckFailed("$key is ${value.content}, not an integer written as one (§1)")
+}
+
 fun JsonObject.string(key: String): String? = (get(key) as? JsonPrimitive)?.contentOrNull
 fun JsonObject.objects(key: String): List<JsonObject> = (get(key) as? JsonArray)?.map { it.jsonObject }.orEmpty()
 fun JsonObject.strings(key: String): List<String> = (get(key) as? JsonArray)?.map { it.jsonPrimitive.content }.orEmpty()
-fun JsonObject.ints(key: String): List<Int> = (get(key) as? JsonArray)?.mapNotNull { it.jsonPrimitive.intOrNull }.orEmpty()
+fun JsonObject.ints(key: String): List<Int> = (get(key) as? JsonArray)?.map { e ->
+    (e as? JsonPrimitive)?.longOrNull?.takeIf { it in Int.MIN_VALUE..Int.MAX_VALUE }?.toInt() ?: throw CheckFailed("$key holds $e, not a 32-bit integer (§1)")
+}.orEmpty()
 fun JsonObject.obj(key: String): JsonObject? = get(key) as? JsonObject
 fun JsonObject.stringMap(key: String): Map<String, String> = obj(key)?.mapValues { it.value.jsonPrimitive.content }.orEmpty()
 
-/** [path] is [root] or inside it, by whole segments (§5: `/data/tv/Anime` is in `/data/tv`, `/data/tv2` isn't). */
-fun inside(path: String, root: String): Boolean {
-    val r = root.trimEnd('/')
-    return r.isEmpty() || path == r || path.startsWith("$r/")
+/*
+ * Paths as Couchdog compares them (its `insideRoots`, `isPathIn` and `hasDotSegment`; §5): by whole segments
+ * (`/data/tv/Anime` is in `/data/tv`, `/data/tv2` isn't), a Windows path by either slash with its letters' case not
+ * counting, and never through `.` or `..`. A root of `/` holds every absolute POSIX path, and nothing else.
+ */
+
+/** [path] is inside one of [roots], and neither steps through `.` or `..`. */
+fun insideRoots(path: String, roots: List<String>): Boolean =
+    !hasDotSegment(path) && roots.any { !hasDotSegment(it) && isPathIn(path, it) }
+
+fun hasDotSegment(path: String): Boolean = path.split('/', BACKSLASH).any { it == "." || it == ".." }
+
+/** Whether [path] is [folder] itself or inside it. */
+fun isPathIn(path: String, folder: String): Boolean {
+    val windows = isWindowsPath(folder) || isWindowsPath(path)
+    val p = if (windows) path.replace(BACKSLASH, '/') else path
+    val f = (if (windows) folder.replace(BACKSLASH, '/') else folder).trimEnd('/')
+    return p.equals(f, ignoreCase = windows) || p.startsWith("$f/", ignoreCase = windows)
 }
+
+/** A drive's path (`D:\Media`, `D:/Media`) or a share's (`\\nas\media`). */
+fun isWindowsPath(path: String): Boolean =
+    (path.length >= 3 && path[0].isLetter() && path[1] == ':' && (path[2] == BACKSLASH || path[2] == '/')) ||
+        path.startsWith("$BACKSLASH$BACKSLASH")
+
+private const val BACKSLASH = '\u005c'
