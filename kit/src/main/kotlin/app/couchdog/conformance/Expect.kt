@@ -27,11 +27,14 @@ val ERROR_STATUS = mapOf(
 
 private const val MAX_SHOWN = 160
 
-private fun Answer.said(): String {
-    val body = json as? JsonObject
-    val error = body?.get("error")?.jsonPrimitive?.contentOrNull
-    val said = body?.get("said")?.jsonPrimitive?.contentOrNull
-    return listOfNotNull(error, said?.let { "\"$it\"" }).joinToString(" ").ifEmpty { text.take(MAX_SHOWN) }
+/** Some of [text], to quote: its tokens taken out first, so cutting it short never leaves part of one. */
+private fun Checking.quote(text: String) = scrub(text).take(MAX_SHOWN)
+
+private fun Checking.said(answer: Answer): String {
+    val body = answer.json as? JsonObject
+    val error = (body?.get("error") as? JsonPrimitive)?.contentOrNull
+    val said = (body?.get("said") as? JsonPrimitive)?.contentOrNull
+    return quote(listOfNotNull(error, said?.let { "\"$it\"" }).joinToString(" ").ifEmpty { answer.text })
 }
 
 /** JSON is sent as `application/json` (§1). */
@@ -46,9 +49,9 @@ private fun Checking.isJson(answer: Answer) {
  * (a refusal, a body that isn't JSON or isn't the protocol).
  */
 fun Checking.valid(answer: Answer, target: String): JsonElement {
-    if (!answer.ok) fail("$answer (${answer.said()}), expected an answer")
+    if (!answer.ok) fail("$answer (${said(answer)}), expected an answer")
     isJson(answer)
-    val json = answer.json ?: fail("$answer with a body that isn't JSON: ${answer.text.take(MAX_SHOWN)}")
+    val json = answer.json ?: fail("$answer with a body that isn't JSON: ${quote(answer.text)}")
     val problems = Schemas.problems(answer.text, target)
     if (problems.isNotEmpty()) fail("${answer.method} ${answer.path}: not a valid $target: ${problems.joinToString("; ")}")
     return json
@@ -64,10 +67,10 @@ fun Checking.refused(answer: Answer, error: String, vararg alsoFine: String) {
     val allowed = listOf(error) + alsoFine
     val statuses = allowed.map { ERROR_STATUS.getValue(it) }.toSet()
     if (answer.status !in statuses) {
-        fail("$answer (${answer.said()}), expected ${allowed.joinToString(" or ") { "${ERROR_STATUS[it]} $it" }}")
+        fail("$answer (${said(answer)}), expected ${allowed.joinToString(" or ") { "${ERROR_STATUS[it]} $it" }}")
     }
     isJson(answer)
-    if (answer.json == null) fail("$answer with a body that isn't JSON (an Error is expected): ${answer.text.take(MAX_SHOWN)}")
+    if (answer.json == null) fail("$answer with a body that isn't JSON (an Error is expected): ${quote(answer.text)}")
     val problems = Schemas.problems(answer.text, "types.json#/\$defs/Error")
     if (problems.isNotEmpty()) fail("$answer: not a valid Error: ${problems.joinToString("; ")}")
     val named = answer.json!!.jsonObject["error"]!!.jsonPrimitive.content

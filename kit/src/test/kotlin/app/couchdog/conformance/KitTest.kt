@@ -34,7 +34,8 @@ class KitTest {
             Kit(options(Options(started.address, fake.code, check = check(started.check), timeouts = quick)), report).run()
             if (!keepsPairings) assertEquals(0, fake.pairingCount, "pairings left behind")
             val shown = lines.joinToString("\n") + report.json()
-            for (token in fake.issued) assertFalse(token in shown, "a token was shown")
+            // Not even part of one: any 12 characters of a token in a row.
+            for (token in fake.issued) for (part in token.windowed(12)) assertFalse(part in shown, "part of a token was shown")
             return report
         } finally {
             started.stop()

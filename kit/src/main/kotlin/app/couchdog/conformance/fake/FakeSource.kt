@@ -60,6 +60,7 @@ enum class Breakage(val flag: String, val fails: String, val what: String) {
     HANDSHAKE_NO_REVISION("handshake-no-revision", "handshake.answers", "the handshake leaves out revision"),
     NOT_JSON_TYPE("not-json-type", "handshake.answers", "answers are sent as text/plain"),
     WRONG_CODE_ACCEPTED("wrong-code-accepted", "pairing.wrong-code", "any code pairs"),
+    TOKEN_AT_CUT("token-at-cut", "pairing.wrong-code", "any code pairs, its answer's token where a quote of it is cut short"),
     UNKNOWN_SOURCE_IGNORED("unknown-source-ignored", "pairing.unknown-source", "pairing ignores keys it doesn't have"),
     PATH_MISMATCH_IGNORED("path-mismatch-ignored", "pairing.path-mismatch", "pairing ignores Couchdog's roots"),
     SHORT_TOKEN("short-token", "pairing.pairs", "its token is 16 characters"),
@@ -319,7 +320,7 @@ class FakeSource(
             wrongCodeTimes.removeAll { it.isBefore(now.minusSeconds(3600)) }
             if (wrongCodeTimes.size >= MAX_WRONG_AN_HOUR) return@synchronized Triple(429, "too_many", "Too many wrong codes: try again in an hour")
             val usedAgain = broken(Breakage.CODE_REUSABLE) && used?.code == asked
-            if (asked != code && !usedAgain && !broken(Breakage.WRONG_CODE_ACCEPTED)) {
+            if (asked != code && !usedAgain && !broken(Breakage.WRONG_CODE_ACCEPTED) && !broken(Breakage.TOKEN_AT_CUT)) {
                 wrongCodeTimes.addLast(now)
                 if (++wrongCodes >= WRONG_CODES) renewCode()
                 return@synchronized Triple(401, "wrong_code", "That isn't the code the connector shows")
@@ -353,6 +354,8 @@ class FakeSource(
             val streams = ids.values.associateWith { "$it-${++streamCount}" }
             pairings += Pairing(from, token, ids, streams)
             val answer = buildJsonObject {
+                // Placed so the token straddles where the kit cuts a quoted body short (160 characters): 20 of its characters before.
+                if (broken(Breakage.TOKEN_AT_CUT)) put("note", "x".repeat(120))
                 put("token", token)
                 putJsonArray("sources") {
                     ids.values.forEach { key ->

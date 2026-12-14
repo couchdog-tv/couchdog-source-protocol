@@ -20,7 +20,10 @@ class Skipped(message: String) : Exception(message)
 class Stop(message: String) : Exception(message)
 
 /** Inside one check: [expect] notes a problem and goes on; [fail] notes one and ends the check. */
-class Checking {
+class Checking(
+    /** Takes every token out of what a check quotes, before it's cut short ([Report.scrub]). */
+    val scrub: (String) -> String = { it },
+) {
     val problems = mutableListOf<String>()
 
     fun expect(ok: Boolean, problem: () -> String) {
@@ -70,7 +73,7 @@ class Report(private val out: (String) -> Unit = ::println) {
 
     /** Runs [body] as the check [id]: it passes unless it noted a problem, failed or threw. */
     fun <T> check(id: String, spec: String, what: String, body: Checking.() -> T): T? {
-        val checking = Checking()
+        val checking = Checking(::scrub)
         var value: T? = null
         val outcome = try {
             value = checking.body()
@@ -116,8 +119,8 @@ class Report(private val out: (String) -> Unit = ::println) {
     fun json(): String = JSON.encodeToString(results.toList())
 
     private companion object {
-        /** A JSON field whose name says it holds a token, and its value. */
-        val TOKEN_FIELD = Regex("\"([A-Za-z_]*[Tt]oken)\"\\s*:\\s*\"[^\"]*\"")
+        /** A JSON field whose name says it holds a token, and its value, closed or cut off at the end of the text. */
+        val TOKEN_FIELD = Regex("\"([A-Za-z_]*[Tt]oken)\"\\s*:\\s*\"[^\"]*(\"|$)")
         const val SHOWN = 8
         val JSON = Json { prettyPrint = true }
     }
