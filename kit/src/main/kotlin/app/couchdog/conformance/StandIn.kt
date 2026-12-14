@@ -114,8 +114,8 @@ class StandIn(private val eventsToken: String) {
     fun expect(streamsBySource: Map<String, String>, sourcePairedAt: Instant? = null) = synchronized(lock) {
         streamsBySource.forEach { (sourceId, stream) -> streams[stream] = StreamLog(sourceId, stream) }
         paired = true
-        // The source's own time at pairing when it said it (§5), else this machine's.
-        pairedAt = sourcePairedAt ?: Instant.now()
+        // The source's own time at pairing when it said it (§5), else this machine's less an hour, a margin for clocks (§7).
+        pairedAt = sourcePairedAt ?: Instant.now().minus(CLOCK_MARGIN)
     }
 
     /** Couchdog forgot the pairing: it remembers the events token as revoked (spec §7). */
@@ -341,6 +341,9 @@ class StandIn(private val eventsToken: String) {
 
         /** How many times one batch's gap is caught up before it's answered `not_ready` instead. */
         const val CATCH_UPS = 3
+
+        /** How far a source's clock may be behind this machine's, when it didn't say its time at pairing. */
+        val CLOCK_MARGIN: java.time.Duration = java.time.Duration.ofHours(1)
         const val MAX_BATCH = 100
         const val QUOTED = 120
     }

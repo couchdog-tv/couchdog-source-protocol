@@ -254,8 +254,9 @@ at most 100 events in the order they happened. Answer: `EventAnswer`, `{taken}`.
   batch that starts past `taken + 1`, catches up:
   - It reads `GET events?stream=&after=<taken>` and takes what it gets, in order.
   - Answered `gone`, it reads `GET imports?since=&until=` instead: since the `at` of the last event it took (with
-    none taken, the source's `pairedAt`), until the `at` of the batch's first event. All of them are the source's own
-    times, and nothing it reports again is told twice.
+    none taken, the source's `pairedAt`, or for a source that sent none, Couchdog's own time at pairing less an hour, a
+    margin for clocks), until the `at` of the batch's first event. All of them are the source's own times. Couchdog
+    never tells the same import's news twice: it keeps what it has told.
   - Then, if it's still short of the batch (`gone`, or events that stopped short without it), it takes the stream from
     the batch's first number (`taken` becomes that number less one), and says in the source's health that events
     were lost.
