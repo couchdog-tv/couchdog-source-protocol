@@ -80,24 +80,41 @@ internal class Actions(
         }
     }
 
-    /** The source's events written so far, from its health (spec §8): a test event adds one. */
-    private fun written(source: Paired): Long? {
+    /** Where its stream is now: the last number it has written (its health's `eventsSent`, else its events read to the end). */
+    private fun marker(source: Paired): Long {
         val health = wire.call("GET", root(source) + "health", timeouts.health, token = token)
-        return ((health.json as? JsonObject)?.obj("eventsSent"))?.long(source.stream)
+        ((health.json as? JsonObject)?.obj("eventsSent"))?.long(source.stream)?.let { return it }
+        return events(source, 0).maxOfOrNull { it.long("seq")!! } ?: 0
     }
+
+    /** Its stream's events after [after], every page. */
+    private fun events(source: Paired, after: Long): List<JsonObject> {
+        val all = mutableListOf<JsonObject>()
+        var from = after
+        repeat(MAX_PAGES) {
+            val page = wire.call("GET", root(source) + "events", timeouts.read, listOf("stream" to source.stream, "after" to "$from"), token).json as? JsonObject
+                ?: return all
+            all += page.objects("events")
+            from = page.long("next") ?: return all
+        }
+        return all
+    }
+
+    /** The test events written after [marker]: other events (an import, a download changing) don't count. */
+    private fun testsSince(source: Paired, marker: Long) = events(source, marker).count { it.string("type") == "test" }
 
     /** Idempotency (spec §6.4) through `POST events/test`, which does nothing but write a test event. */
     private fun idempotency(source: Paired) {
         val test = Call("POST", "events/test")
         report.check("${source.key}.idempotency.repeat", "§6.4", "The same key again gets the first answer, and does nothing more") {
-            val before = written(source) ?: skip("its health doesn't say how many events it has written")
+            val marker = marker(source)
             val key = newKey()
             val first = send(source, test, key)
             if (!first.ok) fail("$first, expected Said")
             val again = send(source, test, key)
             expect(again.status == first.status && again.json == first.json) { "the same key answered ${first.status} ${first.text}, then ${again.status} ${again.text}" }
-            val after = written(source)
-            expect(after == before + 1) { "one test event asked for twice with one key wrote ${after?.minus(before)} events" }
+            val written = testsSince(source, marker)
+            expect(written == 1) { "one test event asked for twice with one key wrote $written" }
         }
         report.check("${source.key}.idempotency.conflict", "§6.4", "The same key on another call, or with another body, is idempotency_conflict") {
             val key = newKey()
@@ -106,7 +123,7 @@ internal class Actions(
             each { refused(send(source, Call("POST", "events/test", buildJsonObject { put("other", true) }), key), "idempotency_conflict") }
         }
         report.check("${source.key}.idempotency.concurrent", "§6.4", "The same key twice at once acts once: the first answer, or in_progress") {
-            val before = written(source) ?: skip("its health doesn't say how many events it has written")
+            val marker = marker(source)
             val key = newKey()
             val pool = Executors.newFixedThreadPool(2)
             val answers = try {
@@ -118,7 +135,8 @@ internal class Actions(
             // Once the first is done, the same key gets its answer.
             val settled = send(source, test, key)
             expect(settled.ok) { "after both, the same key answered $settled" }
-            expect(written(source) == before + 1) { "the same key sent twice at once wrote ${written(source)?.minus(before)} events" }
+            val written = testsSince(source, marker)
+            expect(written == 1) { "the same key sent twice at once wrote $written test events" }
         }
     }
 
@@ -140,6 +158,12 @@ internal class Actions(
     private fun act(source: Paired, target: ActOn) {
         val ids = buildJsonObject { put(target.catalogue, target.id) }
         val show = source.kind == "show"
+        // Only a title it doesn't keep or want yet, so stop and delete only undo what this run got.
+        val kept = (wire.call("GET", root(source) + "titles", timeouts.read, listOf("ids" to ids.toString()), token).json as? JsonObject)?.objects("titles")
+            ?: throw CannotRun("it didn't answer whether it keeps ${target.catalogue} ${target.id}, so nothing was acted on")
+        if (kept.isNotEmpty()) {
+            throw CannotRun("${source.key} already keeps ${target.catalogue} ${target.id} (title ${kept.first().int("id")}): --act-on names titles it doesn't keep or want yet, so nothing was acted on")
+        }
         val getBody = buildJsonObject {
             put("ids", ids)
             if (show) put("seasons", JsonArray(listOf(JsonPrimitive(1))))
@@ -150,6 +174,16 @@ internal class Actions(
             validObject(answer, "calls.json#/\$defs/GetAnswer")
         } ?: return
         val title = got.int("title")!!
+        // Nothing more on a title other than the one named: a connector that matched loosely stops the run here.
+        val named = (wire.call("GET", root(source) + "titles/$title", timeouts.read, token = token).json as? JsonObject)?.stringMap("ids")
+        if (named?.get(target.catalogue) != target.id) {
+            throw CannotRun("get answered title $title, whose ids are ${named ?: "unreadable"}, not ${target.catalogue} ${target.id}: nothing more was done to it")
+        }
+        report.check("${source.key}.act.get.claim", "§6.1", "It claims what it didn't keep or want before") {
+            val claim = got.obj("claim")!!
+            if (show) expect(1 in claim.ints("seasons")) { "a show it didn't keep, asked for season 1, claims seasons ${claim.ints("seasons")}" }
+            expect(claim.string("alreadyWanted") != "true") { "a title it didn't keep or want is claimed as alreadyWanted" }
+        }
         report.check("${source.key}.act.get.repeat", "§6.4", "The same get with the same key: the first answer again") {
             val again = send(source, Call("POST", "get", getBody), getKey).also { did(source, Call("POST", "get", getBody), it) }
             expect(again.ok && again.json == got) { "the first answer was $got, then ${again.status} ${again.text}" }
@@ -167,7 +201,7 @@ internal class Actions(
                 validObject(send(source, call).also { did(source, call, it) }, "types.json#/\$defs/Said")
             }
         }
-        piece("searches_again", "search", "POST titles/{id}/search", Call("POST", "titles/$title/search", buildJsonObject {}))
+        piece("searches_again", "search", "POST titles/{id}/search${if (show) ", season 1" else ""}", Call("POST", "titles/$title/search", buildJsonObject { if (show) put("season", 1) }))
         piece("renames", "rename", "POST titles/{id}/rename, as a preview", Call("POST", "titles/$title/rename", buildJsonObject { put("apply", false) }))
         current?.obj("quality")?.string("name")?.let { quality ->
             piece("changes_quality", "quality", "POST titles/{id}/quality, to the quality it has", Call("POST", "titles/$title/quality", buildJsonObject { put("quality", quality); put("search", false) }))
@@ -199,6 +233,7 @@ internal class Actions(
         const val MAX_KEY = 64
         const val DID_SHOWN = 200
         const val NONE = Int.MAX_VALUE
+        const val MAX_PAGES = 10_000
 
         fun newKey() = "kit-${UUID.randomUUID()}"
 
@@ -223,7 +258,6 @@ internal class Actions(
             ),
             "fixes_stuck" to listOf(Call("POST", "queue/$NONE/fix", buildJsonObject { put("action", "import") })),
             "renames" to listOf(Call("POST", "titles/$NONE/rename", buildJsonObject { put("apply", false) })),
-            "controls_downloads" to listOf(Call("POST", "downloads/control", buildJsonObject { put("action", "pause"); put("item", NONE) })),
             "follows_tvdb" to listOf(Call("POST", "follow", nothing())),
         )
     }

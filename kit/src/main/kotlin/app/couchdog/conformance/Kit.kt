@@ -282,7 +282,8 @@ class Kit(private val options: Options, private val report: Report) {
         fun randomToken(): String = ByteArray(32).also(random::nextBytes).let { Base64.getUrlEncoder().withoutPadding().encodeToString(it) }
 
         val NOT_CHECKED = listOf(
-            "the actions that need a download in flight or files to act on: replace, delete-files, fix, control and follow (§6.2)",
+            "the actions that need a download in flight or files to act on: replace, delete-files, fix and follow (§6.2)",
+            "controls_downloads: never sent, since a connector that mistook its item would pause every download, and a run can't learn an item of its own (§6.2)",
             "in_progress when the source is slow (the kit accepts it, or the first answer, for the same key sent twice at once), and keys kept 24 hours (§6.4)",
             "a code expiring after 10 minutes, a new code after 5 wrong ones, and at most 20 wrong codes an hour (§5)",
             "adopting an id (cannot_adopt), and pairing again from the same Couchdog replacing the old pairing (§5)",
@@ -293,7 +294,7 @@ class Kit(private val options: Options, private val report: Report) {
 }
 
 /** The kit can't judge this connector (it's newer than the kit), or made a mistake of its own: the run exits 2. */
-class CannotRun(message: String) : Exception(message)
+class CannotRun(message: String) : Stop(message)
 /** This machine's address that [host] is reached from (no packet is sent: a datagram socket only picks its route). */
 internal fun localAddressToward(host: String): String = try {
     DatagramSocket().use { socket ->

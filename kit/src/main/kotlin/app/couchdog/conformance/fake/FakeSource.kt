@@ -63,6 +63,9 @@ import kotlin.time.Duration.Companion.seconds
  * The ways a [FakeSource] can be broken, each against one rule of the spec, and the check ([fails], a check id or the
  * end of one) the kit fails it with. The kit's own tests break the fake each way in turn.
  */
+/** A breakage the kit meets by refusing to go on (exit 2), not by failing a check. */
+const val CANNOT_RUN = "cannot-run"
+
 enum class Breakage(val flag: String, val fails: String, val what: String) {
     HANDSHAKE_NEEDS_TOKEN("handshake-needs-token", "handshake.answers", "the handshake asks for a token"),
     HANDSHAKE_NO_REVISION("handshake-no-revision", "handshake.answers", "the handshake leaves out revision"),
@@ -124,6 +127,7 @@ enum class Breakage(val flag: String, val fails: String, val what: String) {
     GET_CLAIMS_AGAIN("get-claims-again", "act.get.again", "get claims what it already wanted"),
     STOP_KEEPS_WANTED("stop-keeps-wanted", "act.stop", "stop leaves the title wanted"),
     DELETE_KEEPS("delete-keeps", "act.delete", "a deleted title is still listed"),
+    GET_WRONG_TITLE("get-wrong-title", CANNOT_RUN, "get answers with a title it already kept, not the one asked for"),
     TEST_EVENT_NO_SAID("test-event-no-said", "events.test", "events/test answers 204 with no Said"),
 }
 
@@ -188,17 +192,22 @@ class FakeSource(
     private val pairings = mutableListOf<Pairing>()
     private var streamCount = 0
 
+    /** Titles `get` added from its catalogue, by source. */
+    private val added = mutableMapOf<String, MutableList<JsonObject>>()
+
     /** Titles and seasons stopped (`shows/3`, `shows/3/1`), and titles deleted, by actions. */
     private val unwanted = mutableSetOf<String>()
     private val deleted = mutableSetOf<String>()
 
     /** Whether any action changed anything: the kit's tests check that, without --may-act, none did. */
-    val changed: Boolean get() = synchronized(lock) { unwanted.isNotEmpty() || deleted.isNotEmpty() }
+    val changed: Boolean get() = synchronized(lock) { unwanted.isNotEmpty() || deleted.isNotEmpty() || added.values.any { it.isNotEmpty() } }
 
     /** A source's titles as they are now, after the actions taken on them. */
     private inner class Source(val key: String, val kind: String, val name: String, val pieces: List<String>, val root: String, private val base: List<JsonObject>) {
         val titles: List<JsonObject>
-            get() = synchronized(lock) { base.filter { "$key/${it.id}" !in deleted || broken(Breakage.DELETE_KEEPS) }.map(::now) }
+            get() = synchronized(lock) {
+                (base + added[key].orEmpty()).filter { "$key/${it.id}" !in deleted || broken(Breakage.DELETE_KEEPS) }.map(::now)
+            }
 
         private fun now(t: JsonObject): JsonObject {
             val seasons = t["seasons"]?.jsonArray?.map { s ->
@@ -607,12 +616,33 @@ class FakeSource(
 
     /** `get` (and `follow`): wants what's asked, and claims only what it didn't want before (spec §6.1). */
     private fun get(s: Source, body: JsonObject): Reply {
-        val t = byIds(s, body) ?: return notFound()
         val seasons = body["seasons"]?.jsonArray?.map { it.jsonPrimitive.int }.orEmpty()
         val episode = (body["episode"] as? JsonPrimitive)?.content?.toIntOrNull()
+        // Not kept yet: found in its catalogue, and added, wanting only the seasons asked for.
+        val kept = byIds(s, body)
+        val t = kept ?: run {
+            val asked = (body["ids"] as? JsonObject)?.mapValues { it.value.jsonPrimitive.content }.orEmpty()
+            val c = Data.catalogue(s.kind).firstOrNull { c -> asked.any { (k, v) -> c.ids[k] == v } } ?: return notFound()
+            if (broken(Breakage.GET_WRONG_TITLE)) {
+                return Reply(200, buildJsonObject {
+                    put("title", s.titles.first().id); put("episodes", JsonArray(emptyList()))
+                    putJsonObject("claim") { put("seasons", JsonArray(emptyList())); put("alreadyHere", true); put("alreadyWanted", true) }
+                })
+            }
+            synchronized(lock) {
+                added.getOrPut(s.key) { mutableListOf() } += c
+                c["seasons"]?.jsonArray?.map { it.jsonObject.getValue("number").jsonPrimitive.int }?.filter { it !in seasons }
+                    ?.forEach { unwanted += "${s.key}/${c.id}/$it" }
+            }
+            s.titles.first { it.id == c.id }
+        }
+        val isNew = kept == null
         val (newly, before) = synchronized(lock) {
-            val wantedBefore = "${s.key}/${t.id}" !in unwanted && seasons.all { "${s.key}/${t.id}/$it" !in unwanted }
-            val newly = if (broken(Breakage.GET_CLAIMS_AGAIN)) seasons else seasons.filter { "${s.key}/${t.id}/$it" in unwanted || "${s.key}/${t.id}" in unwanted }
+            val wantedBefore = !isNew && "${s.key}/${t.id}" !in unwanted && seasons.all { "${s.key}/${t.id}/$it" !in unwanted }
+            val newly = when {
+                broken(Breakage.GET_CLAIMS_AGAIN) || isNew -> seasons
+                else -> seasons.filter { "${s.key}/${t.id}/$it" in unwanted || "${s.key}/${t.id}" in unwanted }
+            }
             unwanted -= "${s.key}/${t.id}"
             seasons.forEach { unwanted -= "${s.key}/${t.id}/$it" }
             newly to (wantedBefore && !broken(Breakage.GET_CLAIMS_AGAIN))
@@ -860,6 +890,13 @@ private object Data {
 
     fun films() = listOf(film(2, "Paper Moonrise", 1998), film(4, "The Ninth Bridge", 2011), film(6, "Glasshouse", 2024))
 
+    /** What `get` can find that isn't kept yet: a film (tmdb 70040) and a show (tvdb 300055), with nothing on disk. */
+    fun catalogue(kind: String): List<JsonObject> = if (kind == "movie") {
+        listOf(JsonObject(film(40, "Borrowed Light", 2019) - "file" - "fileAddedAt" + ("hasFile" to JsonPrimitive(false))))
+    } else {
+        listOf(JsonObject(show(55, "Low Tide", mapOf("tvdb" to "300055", "tmdb" to "90055")) + ("hasFile" to JsonPrimitive(false)) + ("files" to JsonPrimitive(0))))
+    }
+
     private fun show(id: Int, name: String, ids: Map<String, String>) = buildJsonObject {
         put("id", id); put("kind", "show"); put("ids", JsonObject(ids.mapValues { JsonPrimitive(it.value) }))
         put("path", "/data/tv/$name"); put("wanted", true); put("hasFile", true); put("files", 4); put("aired", 6); put("ended", false)
@@ -893,7 +930,7 @@ private object Data {
 
     fun files(title: JsonObject): List<JsonObject> =
         if (title.getValue("kind").jsonPrimitive.content == "movie") {
-            listOf(buildJsonObject { put("id", title.id * 10); put("path", title.string("file")!!); put("sizeBytes", 4_000_000_000) })
+            listOfNotNull(title.string("file")?.let { file -> buildJsonObject { put("id", title.id * 10); put("path", file); put("sizeBytes", 4_000_000_000) } })
         } else {
             episodes(title).filter { it["file"] != null }.map { e ->
                 buildJsonObject {

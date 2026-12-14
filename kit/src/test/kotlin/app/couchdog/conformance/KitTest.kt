@@ -1,6 +1,7 @@
 package app.couchdog.conformance
 
 import app.couchdog.conformance.fake.Breakage
+import app.couchdog.conformance.fake.CANNOT_RUN
 import app.couchdog.conformance.fake.FakeSource
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.EnumSource
@@ -37,7 +38,7 @@ class KitTest {
             val report = Report { lines += it }
             val acting = Options(
                 started.address, fake.code, check = check(started.check), timeouts = quick,
-                mayAct = true, mayDelete = true, actOn = listOf(ActOn("films", "tmdb", "70004"), ActOn("shows", "tvdb", "300001")),
+                mayAct = true, mayDelete = true, actOn = listOf(ActOn("films", "tmdb", "70040"), ActOn("shows", "tvdb", "300055")),
             )
             Kit(options(acting), report).run()
             if (!keepsPairings) assertEquals(0, fake.pairingCount, "pairings left behind")
@@ -65,7 +66,7 @@ class KitTest {
             "shows.events.resent", "shows.events.after-taken", "shows.events.caught-up", "shows.events.readable", "films.events.test",
             "films.events.after-taken", "events.strays", "shows.actions.key-missing", "films.actions.key-too-long",
             "shows.actions.unsupported", "films.actions.not-found", "shows.idempotency.repeat", "films.idempotency.conflict",
-            "shows.idempotency.concurrent", "films.act.get", "films.act.get.repeat", "shows.act.get.again", "shows.act.search",
+            "shows.idempotency.concurrent", "films.act.get", "films.act.get.claim", "shows.act.get.claim", "films.act.get.repeat", "shows.act.get.again", "shows.act.search",
             "shows.act.rename", "shows.act.choose", "films.act.quality", "shows.act.stop", "films.act.stop", "films.act.delete")) {
             assertEquals(listOf(Outcome.PASS), report.outcome(id), id)
         }
@@ -128,10 +129,22 @@ class KitTest {
         assertTrue(report.results.none { ".act." in it.id })
     }
 
+    @Test
+    fun `a title it already keeps isn't acted on, and the run stops touching nothing`() {
+        val fake = fake()
+        val report = run(fake, options = { it.copy(actOn = listOf(ActOn("films", "tmdb", "70004"))) })
+        assertTrue(report.cannotRun!!.contains("already keeps"))
+        assertFalse(fake.changed, "the fake was changed")
+    }
+
     @ParameterizedTest
     @EnumSource(Breakage::class)
     fun `a broken connector fails the check for what's broken`(breakage: Breakage) {
         val report = run(fake(setOf(breakage)), keepsPairings = breakage == Breakage.UNPAIR_KEEPS_TOKEN)
+        if (breakage.fails == CANNOT_RUN) {
+            assertTrue(report.cannotRun != null, "${breakage.flag} should stop the run, exit 2")
+            return
+        }
         val outcomes = report.outcome(breakage.fails)
         assertTrue(Outcome.FAIL in outcomes, "${breakage.flag} should fail ${breakage.fails}, got $outcomes")
     }

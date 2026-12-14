@@ -25,7 +25,8 @@ takes its events with a stand-in Couchdog, and unpairs.
     --couchdog-https        the stand-in Couchdog is reached over HTTPS, with a certificate the connector pins
     --may-act               act on the titles --act-on names, and nothing else: get, the same get again, search,
                             a rename preview, the quality it has, a season chosen as it is, then stop (each said)
-    --act-on S:C:ID,...     the titles to act on: a source's key, a catalogue and its id (films:tmdb:603)
+    --act-on S:C:ID,...     the titles to act on, ones the source doesn't keep or want yet: a source's key, a
+                            catalogue and its id (films:tmdb:603)
     --may-delete            with --may-act, also delete those titles at the end
     --events-wait TIME      how long to wait for the connector's first events (5m, 90s; default 0: events
                             are checked when something happens in the connector during the run)
