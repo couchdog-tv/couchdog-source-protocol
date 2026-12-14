@@ -177,7 +177,12 @@ internal class Actions(
         // Nothing more on a title other than the one named: a connector that matched loosely stops the run here.
         val named = (wire.call("GET", root(source) + "titles/$title", timeouts.read, token = token).json as? JsonObject)?.stringMap("ids")
         if (named?.get(target.catalogue) != target.id) {
-            throw CannotRun("get answered title $title, whose ids are ${named ?: "unreadable"}, not ${target.catalogue} ${target.id}: nothing more was done to it")
+            val seasons = got.obj("claim")?.ints("seasons").orEmpty()
+            throw CannotRun(
+                "get for ${target.catalogue} ${target.id} answered title $title, whose ids are ${named ?: "unreadable"}" +
+                    "${if (seasons.isEmpty()) "" else ", claiming seasons $seasons"}: nothing more was done to it. " +
+                    "Whatever get asked for is still wanted on ${source.sourceId}: stop it there by hand",
+            )
         }
         report.check("${source.key}.act.get.claim", "§6.1", "It claims what it didn't keep or want before") {
             val claim = got.obj("claim")!!

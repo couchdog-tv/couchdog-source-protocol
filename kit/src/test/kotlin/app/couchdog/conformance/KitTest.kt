@@ -143,6 +143,11 @@ class KitTest {
         val report = run(fake(setOf(breakage)), keepsPairings = breakage == Breakage.UNPAIR_KEEPS_TOKEN)
         if (breakage.fails == CANNOT_RUN) {
             assertTrue(report.cannotRun != null, "${breakage.flag} should stop the run, exit 2")
+            if (breakage == Breakage.GET_WRONG_TITLE) {
+                // It says what get claimed, and that it's still wanted, to be stopped by hand.
+                val said = report.cannotRun!!
+                assertTrue("answered title 2" in said && "tmdb" in said && "still wanted on kit-films" in said && "by hand" in said, said)
+            }
             return
         }
         val outcomes = report.outcome(breakage.fails)
