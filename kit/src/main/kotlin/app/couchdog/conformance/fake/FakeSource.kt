@@ -1,0 +1,553 @@
+package app.couchdog.conformance.fake
+
+import app.couchdog.conformance.Schemas
+import app.couchdog.conformance.certificateCheck
+import app.couchdog.conformance.inside
+import io.ktor.http.ContentType
+import io.ktor.http.HttpStatusCode
+import io.ktor.server.application.ApplicationCall
+import io.ktor.server.engine.EmbeddedServer
+import io.ktor.server.engine.connector
+import io.ktor.server.engine.embeddedServer
+import io.ktor.server.engine.sslConnector
+import io.ktor.server.netty.Netty
+import io.ktor.server.request.header
+import io.ktor.server.request.receiveText
+import io.ktor.server.response.header
+import io.ktor.server.response.respond
+import io.ktor.server.response.respondText
+import io.ktor.server.routing.RoutingCall
+import io.ktor.server.routing.delete
+import io.ktor.server.routing.get
+import io.ktor.server.routing.post
+import io.ktor.server.routing.route
+import io.ktor.server.routing.routing
+import io.ktor.network.tls.certificates.buildKeyStore
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
+import java.security.KeyStore
+import java.security.SecureRandom
+import java.security.cert.X509Certificate
+import java.time.Instant
+import java.time.temporal.ChronoUnit
+import java.util.Base64
+import java.util.UUID
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
+
+/**
+ * The ways a [FakeSource] can be broken, each against one rule of the spec, and the check ([fails], a check id or the
+ * end of one) the kit fails it with. The kit's own tests break the fake each way in turn.
+ */
+enum class Breakage(val flag: String, val fails: String, val what: String) {
+    HANDSHAKE_NEEDS_TOKEN("handshake-needs-token", "handshake.answers", "the handshake asks for a token"),
+    HANDSHAKE_NO_REVISION("handshake-no-revision", "handshake.answers", "the handshake leaves out revision"),
+    NOT_JSON_TYPE("not-json-type", "handshake.answers", "answers are sent as text/plain"),
+    WRONG_CODE_ACCEPTED("wrong-code-accepted", "pairing.wrong-code", "any code pairs"),
+    UNKNOWN_SOURCE_IGNORED("unknown-source-ignored", "pairing.unknown-source", "pairing ignores keys it doesn't have"),
+    PATH_MISMATCH_IGNORED("path-mismatch-ignored", "pairing.path-mismatch", "pairing ignores Couchdog's roots"),
+    SHORT_TOKEN("short-token", "pairing.pairs", "its token is 16 characters"),
+    LOST_ANSWER_REFUSED("lost-answer-refused", "pairing.answer-lost", "a pairing request repeated is refused"),
+    CODE_REUSABLE("code-reusable", "pairing.code-used-once", "a used code pairs again"),
+    LIMIT_IGNORED("limit-ignored", "titles.pages", "titles ignores limit"),
+    PAGES_GO_BACK("pages-go-back", "titles.pages", "titles' next goes back"),
+    PAGES_SKIP("pages-skip", "titles.pages", "titles' next skips a title"),
+    LIMIT_REFUSED("limit-refused", "titles.limit", "a limit above 1000 is refused"),
+    NUMERIC_IDS("numeric-ids", "titles.all", "ids' values are numbers"),
+    WRONG_KIND("wrong-kind", "titles.all", "films kept by the shows source"),
+    NOT_FOUND_EMPTY("not-found-empty", "title.not-found", "a title it doesn't have answers 200 {}"),
+    ERRORS_AS_TEXT("errors-as-text", "title.not-found", "errors are plain text"),
+    UNKNOWN_CATALOGUE_REFUSED("unknown-catalogue-refused", "titles.by-ids", "ids naming a catalogue it doesn't know are refused"),
+    IDS_BY_TMDB_ONLY("ids-by-tmdb-only", "titles.by-ids", "titles are found by TMDB's id alone"),
+    EPISODES_WRONG_TITLE("episodes-wrong-title", "episodes", "episodes name another title"),
+    PATH_OUTSIDE_ROOTS("path-outside-roots", "paths", "a file outside its folders"),
+    OFFSET_TIME("offset-time", "imports", "imports' times have an offset, not Z"),
+    NO_FRACTIONS("no-fractions", "imports", "since can't have a fraction of a second"),
+    BAD_TIME_ACCEPTED("bad-time-accepted", "imports.bad-time", "since that isn't a time is taken as the start"),
+    SLOW_HEALTH("slow-health", "health", "health takes longer than 5 s"),
+    EVENTS_OUT_OF_ORDER("events-out-of-order", "events", "events out of order"),
+    READY_STATE("ready-state", "downloads.status", "a download says ready"),
+    DOWNLOADS_NEED_KEY("downloads-need-key", "downloads.status", "downloads/status asks for an Idempotency-Key"),
+    UNLISTED_PIECE_ANSWERS("unlisted-piece-answers", "unsupported", "pieces it doesn't list answer anyway"),
+    NO_AUTH("no-auth", "auth.no-token", "calls need no token"),
+    ANY_SOURCE("any-source", "auth.other-source", "a token reaches any source id"),
+    UNPAIR_KEEPS_TOKEN("unpair-keeps-token", "pairing.unpair", "unpairing keeps the token"),
+}
+
+/**
+ * A connector with two sources, `shows` and `films`, that keeps to the spec (unless [breakages] says otherwise): the
+ * kit's tests run against it, and `couchdog-conformance fake-source` serves it so a connector's author can see a run
+ * pass, or fail in one way. Its titles are made up; it keeps everything in memory.
+ */
+class FakeSource(private val breakages: Set<Breakage> = emptySet(), private val slow: Duration = 6.seconds) {
+    private fun broken(b: Breakage) = b in breakages
+
+    private val instance = UUID.randomUUID().toString()
+    private val random = SecureRandom()
+    private val lock = Any()
+
+    /** The code it shows now (§5). */
+    @Volatile var code: String = newCode()
+        private set
+    private var codeMadeAt = Instant.now()
+    private var wrongCodes = 0
+    private val wrongCodeTimes = ArrayDeque<Instant>()
+
+    /** Told each new code, as the connector's log would show it. */
+    var onNewCode: (String) -> Unit = {}
+
+    /** A used code's request and answer, for the same request again (an answer that was lost). */
+    private class Used(val code: String, val instance: String, val at: Instant, val request: JsonObject, val answer: JsonObject)
+    private var used: Used? = null
+
+    private class Pairing(val instance: String, val token: String, val sources: Map<String, String>, val streams: Map<String, String>)
+    private val pairings = mutableListOf<Pairing>()
+    private var streamCount = 0
+
+    private class Source(val key: String, val kind: String, val name: String, val pieces: List<String>, val root: String, val titles: List<JsonObject>)
+
+    private val sources: Map<String, Source> = listOf(
+        Source("shows", "show", "Shows", listOf("downloads", "follows_tvdb", "chooses_episodes"), "/data/tv", Data.shows(broken(Breakage.WRONG_KIND))),
+        Source("films", "movie", "Films", listOf("downloads", "deletes", "changes_quality", "finds_titles"), "/data/movies", Data.films()),
+    ).associateBy { it.key }
+
+    class Started(val address: String, val check: String?, internal val server: EmbeddedServer<*, *>) {
+        fun stop() = server.stop(0, 0)
+    }
+
+    /** Serves it on [port] (0: any free one), over HTTPS with a certificate of its own when [https]. */
+    fun start(port: Int = 0, https: Boolean = false, host: String = "127.0.0.1"): Started {
+        val keys: KeyStore? = if (https) buildKeyStore { certificate("fake") { password = PASSWORD; domains = listOf("localhost") } } else null
+        val server = embeddedServer(Netty, configure = {
+            if (keys == null) {
+                connector { this.port = port; this.host = host }
+            } else {
+                sslConnector(keys, "fake", { PASSWORD.toCharArray() }, { PASSWORD.toCharArray() }) { this.port = port; this.host = host }
+            }
+        }) { routing { routes() } }
+        server.start(wait = false)
+        val bound = runBlocking { server.engine.resolvedConnectors().first().port }
+        val shownHost = if (host == "0.0.0.0") "localhost" else host
+        val check = keys?.let { certificateCheck((it.getCertificate("fake") as X509Certificate).encoded) }
+        return Started("${if (https) "https" else "http"}://$shownHost:$bound", check, server)
+    }
+
+    private fun io.ktor.server.routing.Routing.routes() {
+        get("/couchdog/source") {
+            if (broken(Breakage.HANDSHAKE_NEEDS_TOKEN) && call.request.header("Authorization") == null) return@get call.error(401, "unauthorized")
+            call.json(handshake())
+        }
+        post("/couchdog/pair") { pair(call) }
+        delete("/couchdog/pair") {
+            val token = call.bearer()
+            val removed = synchronized(lock) {
+                val p = pairings.firstOrNull { it.token == token }
+                if (p != null && !broken(Breakage.UNPAIR_KEEPS_TOKEN)) pairings.remove(p)
+                p != null
+            }
+            if (removed) call.respond(HttpStatusCode.NoContent) else call.error(401, "unauthorized")
+        }
+        route("/couchdog/v1/sources/{sourceId}") {
+            get("titles") { withSource(call) { s -> titles(call, s) } }
+            get("titles/{id}") { withSource(call) { s -> title(call, s)?.let { call.json(it) } } }
+            get("titles/{id}/episodes") {
+                withSource(call) { s ->
+                    val t = title(call, s) ?: return@withSource
+                    val episodes = Data.episodes(t).map { e ->
+                        if (broken(Breakage.EPISODES_WRONG_TITLE)) JsonObject(e + ("title" to JsonPrimitive(t.id + 1))) else e
+                    }
+                    call.json(buildJsonObject { put("episodes", JsonArray(episodes)) })
+                }
+            }
+            get("episodes/{id}/show") {
+                withSource(call) { s ->
+                    val id = call.parameters["id"]?.toIntOrNull()
+                    val show = s.titles.firstOrNull { t -> Data.episodes(t).any { it.id == id } }
+                    if (show == null) call.error(404, "not_found") else call.json(buildJsonObject { put("title", show.id) })
+                }
+            }
+            get("titles/{id}/files") {
+                withSource(call) { s ->
+                    val t = title(call, s) ?: return@withSource
+                    val files = Data.files(t).toMutableList()
+                    if (broken(Breakage.PATH_OUTSIDE_ROOTS)) files += buildJsonObject { put("id", 999); put("path", "/data/elsewhere/x.mkv"); put("sizeBytes", 1) }
+                    call.json(buildJsonObject { put("files", JsonArray(files)) })
+                }
+            }
+            get("disk") {
+                withSource(call) { s ->
+                    // The films can't say: a 404, as the spec allows.
+                    if (s.key == "films") call.error(404, "not_found", "Can't tell how much space is left")
+                    else call.json(buildJsonObject { put("freeBytes", 500_000_000_000); put("totalBytes", 2_000_000_000_000) })
+                }
+            }
+            get("imports") { withSource(call) { s -> imports(call, s) } }
+            get("upcoming") {
+                withSource(call) { s ->
+                    val from = time(call.parameters["from"]) ?: return@withSource call.error(400, "bad_request", "from isn't a time")
+                    val to = time(call.parameters["to"]) ?: return@withSource call.error(400, "bad_request", "to isn't a time")
+                    val upcoming = Data.upcoming(s.titles).filter { val at = Instant.parse(it.string("at")); !at.isBefore(from) && !at.isAfter(to) }
+                    call.json(buildJsonObject { put("upcoming", JsonArray(upcoming)) })
+                }
+            }
+            get("health") {
+                withSource(call) { s ->
+                    if (broken(Breakage.SLOW_HEALTH)) delay(slow)
+                    val stream = synchronized(lock) { pairings.first { p -> s.key in p.sources.values }.streams.getValue(s.key) }
+                    call.json(buildJsonObject {
+                        put("state", "fine")
+                        put("reachesCouchdog", true)
+                        putJsonObject("eventsSent") { put(stream, 2) }
+                    })
+                }
+            }
+            get("events") {
+                withSource(call) { s ->
+                    val after = call.parameters["after"]?.toLongOrNull() ?: 0
+                    val events = listOf(
+                        buildJsonObject { put("seq", 1); put("at", "2026-12-13T20:01:00Z"); put("type", "changed"); put("title", s.titles.first().id) },
+                        buildJsonObject { put("seq", 2); put("at", "2026-12-13T20:15:00Z"); put("type", "imported"); put("title", s.titles.first().id) },
+                    ).filter { it.getValue("seq").jsonPrimitive.int > after }
+                    call.json(buildJsonObject { put("events", JsonArray(if (broken(Breakage.EVENTS_OUT_OF_ORDER)) events.reversed() else events)) })
+                }
+            }
+            post("downloads/status") { piece(call, "downloads") { s -> downloadStatus(call, s) } }
+            post("downloads/progress") {
+                piece(call, "downloads") { _ ->
+                    val body = Json.parseToJsonElement(call.receiveText()).jsonObject
+                    call.json(body)
+                }
+            }
+            post("downloads/describe") {
+                piece(call, "downloads") { s ->
+                    val ref = Json.parseToJsonElement(call.receiveText()).jsonObject["ref"]!!.jsonObject
+                    val t = s.titles.firstOrNull { it.id == ref["title"]?.jsonPrimitive?.int } ?: return@piece call.error(404, "not_found")
+                    call.json(JsonObject(ref + ("name" to JsonPrimitive(t.name))))
+                }
+            }
+            get("titles/{id}/card") { piece(call, "downloads") { s -> title(call, s)?.let { call.json(buildJsonObject { put("name", it.name) }) } } }
+            get("recycle-bin") { piece(call, "deletes") { _ -> call.json(buildJsonObject { put("keeps", true); put("days", 7) }) } }
+            get("qualities") {
+                piece(call, "changes_quality") { _ ->
+                    call.json(buildJsonObject { putJsonArray("qualities") { add(buildJsonObject { put("id", 4); put("name", "HD-1080p") }) } })
+                }
+            }
+            get("lookup") {
+                val wanted = if (call.parameters["tvdb"] != null) "follows_tvdb" else "finds_titles"
+                piece(call, wanted) { s ->
+                    val found = s.titles.filter { t ->
+                        call.parameters["tvdb"]?.let { it == t.ids["tvdb"] } ?: t.name.contains(call.parameters["q"].orEmpty(), ignoreCase = true)
+                    }.map { t -> buildJsonObject { put("ids", t.getValue("ids")); put("kind", s.kind); put("name", t.name); put("title", t.id) } }
+                    call.json(buildJsonObject { put("titles", JsonArray(found)) })
+                }
+            }
+        }
+    }
+
+    private fun handshake() = buildJsonObject {
+        putJsonArray("protocol") { add(JsonPrimitive(1)) }
+        if (!broken(Breakage.HANDSHAKE_NO_REVISION)) put("revision", 1)
+        put("instance", instance)
+        put("name", "Fake connector")
+        putJsonArray("sources") {
+            sources.values.forEach { s ->
+                add(buildJsonObject {
+                    put("key", s.key); put("kind", s.kind); put("name", s.name); put("speed", "later"); put("gives", "library_file")
+                    put("pieces", JsonArray(s.pieces.map(::JsonPrimitive)))
+                    putJsonArray("setup") {}
+                })
+            }
+        }
+    }
+
+    // Pairing (§5).
+
+    private suspend fun pair(call: ApplicationCall) {
+        val text = call.receiveText()
+        // The fake checks what it's sent, so the kit's own requests are proved valid too.
+        val problems = runCatching { Schemas.problems(text, "pairing.json#/\$defs/Request") }.getOrElse { listOf("not JSON") }
+        if (problems.isNotEmpty()) return call.error(400, "bad_request", problems.joinToString("; "))
+        val request = Json.parseToJsonElement(text).jsonObject
+        val asked = request.getValue("code").jsonPrimitive.content
+        val from = request.getValue("couchdog").jsonObject.getValue("instance").jsonPrimitive.content
+        val now = Instant.now()
+        val refusal: Triple<Int, String, String?>? = synchronized(lock) {
+            used?.let { u ->
+                if (u.code == asked && u.instance == from && now.isBefore(u.at.plusSeconds(CODE_LIFE.inWholeSeconds)) && u.request == request &&
+                    !broken(Breakage.LOST_ANSWER_REFUSED)
+                ) {
+                    return@synchronized Triple(200, "", Json.encodeToString(JsonObject.serializer(), u.answer))
+                }
+            }
+            wrongCodeTimes.removeAll { it.isBefore(now.minusSeconds(3600)) }
+            if (wrongCodeTimes.size >= MAX_WRONG_AN_HOUR) return@synchronized Triple(429, "too_many", "Too many wrong codes: try again in an hour")
+            val usedAgain = broken(Breakage.CODE_REUSABLE) && used?.code == asked
+            if (asked != code && !usedAgain && !broken(Breakage.WRONG_CODE_ACCEPTED)) {
+                wrongCodeTimes.addLast(now)
+                if (++wrongCodes >= WRONG_CODES) renewCode()
+                return@synchronized Triple(401, "wrong_code", "That isn't the code the connector shows")
+            }
+            if (now.isAfter(codeMadeAt.plusSeconds(CODE_LIFE.inWholeSeconds))) {
+                renewCode()
+                return@synchronized Triple(410, "code_expired", "That code has expired: use the new one")
+            }
+            val asks = request.getValue("sources").jsonArray.map { it.jsonObject }
+            val keys = asks.map { it.getValue("key").jsonPrimitive.content }
+            val unknown = keys.filter { it !in sources }
+            if (unknown.isNotEmpty() && !broken(Breakage.UNKNOWN_SOURCE_IGNORED)) {
+                return@synchronized Triple(400, "unknown_source", "No source ${unknown.joinToString()} here")
+            }
+            val roots = request.getValue("space").jsonObject.getValue("roots").jsonArray.map { it.jsonPrimitive.content }
+            val outside = keys.mapNotNull { sources[it]?.root }.filter { root -> roots.none { inside(root, it) } }
+            if (outside.isNotEmpty() && !broken(Breakage.PATH_MISMATCH_IGNORED)) {
+                return@synchronized Triple(409, "path_mismatch", "${outside.joinToString()} isn't in Couchdog's folders (${roots.joinToString()})")
+            }
+            val adopting = asks.filter { it["adopt"]?.jsonPrimitive?.contentOrNull == "true" }
+            if (adopting.isNotEmpty()) {
+                // A fake keeps no ids of an earlier pairing to vouch for.
+                return@synchronized Triple(409, "cannot_adopt", "This connector can't take over ${adopting.joinToString { it.getValue("sourceId").jsonPrimitive.content }}")
+            }
+            // Pairing again from the same Couchdog replaces the old pairing.
+            pairings.removeAll { it.instance == from }
+            val token = if (broken(Breakage.SHORT_TOKEN)) "short-token-1234" else newToken()
+            val ids = asks.filter { it.getValue("key").jsonPrimitive.content in sources }
+                .associate { it.getValue("sourceId").jsonPrimitive.content to it.getValue("key").jsonPrimitive.content }
+            val streams = ids.values.associateWith { "$it-${++streamCount}" }
+            pairings += Pairing(from, token, ids, streams)
+            val answer = buildJsonObject {
+                put("token", token)
+                putJsonArray("sources") {
+                    ids.values.forEach { key ->
+                        add(buildJsonObject { put("key", key); put("stream", streams.getValue(key)); putJsonArray("roots") { add(JsonPrimitive(sources.getValue(key).root)) } })
+                    }
+                }
+            }
+            used = Used(asked, from, now, request, answer)
+            if (!broken(Breakage.CODE_REUSABLE)) renewCode()
+            Triple(200, "", Json.encodeToString(JsonObject.serializer(), answer))
+        }
+        if (refusal!!.first == 200) {
+            call.respondText(refusal.third!!, contentType(), HttpStatusCode.OK)
+        } else {
+            if (refusal.first == 429) call.response.header("Retry-After", "3600")
+            call.error(refusal.first, refusal.second, refusal.third)
+        }
+    }
+
+    private fun renewCode() {
+        code = newCode()
+        codeMadeAt = Instant.now()
+        wrongCodes = 0
+        onNewCode(code)
+    }
+
+    private fun newCode() = (random.nextInt(1_000_000)).toString().padStart(6, '0')
+
+    private fun newToken() = ByteArray(32).also(random::nextBytes).let { Base64.getUrlEncoder().withoutPadding().encodeToString(it) }
+
+    private fun ApplicationCall.bearer() = request.header("Authorization")?.removePrefix("Bearer ")?.trim()
+
+    /** The source a call names, if its token was paired for it (§5); else the call is refused. */
+    private suspend fun withSource(call: RoutingCall, body: suspend (Source) -> Unit) {
+        val token = call.bearer()
+        val sourceId = call.parameters["sourceId"]!!
+        val pairing = synchronized(lock) {
+            pairings.firstOrNull { it.token == token } ?: if (broken(Breakage.NO_AUTH)) pairings.firstOrNull() else null
+        } ?: return call.error(401, "unauthorized")
+        val key = pairing.sources[sourceId] ?: if (broken(Breakage.ANY_SOURCE)) pairing.sources.values.first() else null
+        if (key == null) return call.error(403, "forbidden", "This token isn't for $sourceId")
+        body(sources.getValue(key))
+    }
+
+    /** A piece's call: answered [body] when the source lists [piece], else `unsupported` (§6.2). */
+    private suspend fun piece(call: RoutingCall, piece: String, body: suspend (Source) -> Unit) = withSource(call) { s ->
+        if (piece in s.pieces || broken(Breakage.UNLISTED_PIECE_ANSWERS)) body(s) else call.error(501, "unsupported", "${s.name} can't do that")
+    }
+
+    // Reads (§6.1).
+
+    private suspend fun titles(call: ApplicationCall, s: Source) {
+        val ids = call.parameters["ids"]
+        if (ids != null) {
+            val asked = runCatching { Json.parseToJsonElement(ids).jsonObject.mapValues { it.value.jsonPrimitive.content } }.getOrNull()
+                ?: return call.error(400, "bad_request", "ids isn't a JSON object")
+            if (broken(Breakage.UNKNOWN_CATALOGUE_REFUSED) && asked.keys.any { it !in setOf("tmdb", "tvdb", "imdb") }) {
+                return call.error(400, "bad_request", "Unknown catalogue")
+            }
+            val by = if (broken(Breakage.IDS_BY_TMDB_ONLY)) asked.filterKeys { it == "tmdb" } else asked
+            val found = s.titles.filter { t -> by.any { (k, v) -> t.ids[k] == v } }
+            return call.json(buildJsonObject { put("titles", JsonArray(found.map(::shown))) })
+        }
+        val after = call.parameters["after"]?.toIntOrNull() ?: 0
+        val asked = call.parameters["limit"]?.toIntOrNull() ?: DEFAULT_LIMIT
+        if (asked > MAX_LIMIT && broken(Breakage.LIMIT_REFUSED)) return call.error(400, "bad_request", "limit is at most 1000")
+        val limit = if (broken(Breakage.LIMIT_IGNORED)) Int.MAX_VALUE else asked.coerceIn(1, MAX_LIMIT)
+        val rest = s.titles.filter { it.id > after }
+        val page = rest.take(limit)
+        val next = when {
+            rest.size <= limit -> null
+            broken(Breakage.PAGES_GO_BACK) -> after
+            broken(Breakage.PAGES_SKIP) -> rest[limit].id
+            else -> page.last().id
+        }
+        call.json(buildJsonObject {
+            put("titles", JsonArray(page.map(::shown)))
+            next?.let { put("next", it) }
+        })
+    }
+
+    /** A title as it's sent: its ids' values as numbers, when broken so. */
+    private fun shown(t: JsonObject): JsonObject = if (!broken(Breakage.NUMERIC_IDS)) t else
+        JsonObject(t + ("ids" to JsonObject(t.ids.mapValues { (_, v) -> v.toLongOrNull()?.let(::JsonPrimitive) ?: JsonPrimitive(v) })))
+
+    private suspend fun title(call: ApplicationCall, s: Source): JsonObject? {
+        val id = call.parameters["id"]?.toIntOrNull()
+        val t = s.titles.firstOrNull { it.id == id }
+        if (t == null) {
+            if (broken(Breakage.NOT_FOUND_EMPTY)) call.json(JsonObject(emptyMap())) else call.error(404, "not_found", "No such title")
+        }
+        return t
+    }
+
+    private suspend fun imports(call: ApplicationCall, s: Source) {
+        val raw = call.parameters["since"]
+        val since = when {
+            broken(Breakage.NO_FRACTIONS) && raw?.contains('.') == true -> null
+            broken(Breakage.BAD_TIME_ACCEPTED) -> time(raw) ?: Instant.EPOCH
+            else -> time(raw)
+        } ?: return call.error(400, "bad_request", "since isn't a time")
+        val imports = Data.imports(s.titles).filter { !Instant.parse(it.string("at")).isBefore(since) }.map { i ->
+            if (broken(Breakage.OFFSET_TIME)) JsonObject(i + ("at" to JsonPrimitive(i.string("at")!!.replace("Z", "+00:00")))) else i
+        }
+        call.json(buildJsonObject { put("imports", JsonArray(imports)) })
+    }
+
+    private suspend fun downloadStatus(call: ApplicationCall, s: Source) {
+        if (broken(Breakage.DOWNLOADS_NEED_KEY) && call.request.header("Idempotency-Key") == null) {
+            return call.error(400, "bad_request", "No Idempotency-Key")
+        }
+        val refs = Json.parseToJsonElement(call.receiveText()).jsonObject["refs"]?.jsonArray.orEmpty().map { it.jsonObject }
+        val statuses = refs.mapNotNull { ref ->
+            val t = s.titles.firstOrNull { it.id == ref["title"]?.jsonPrimitive?.int } ?: return@mapNotNull null
+            buildJsonObject {
+                put("ref", ref)
+                put("name", t.name)
+                put("state", if (s.kind == "show") "downloading" else if (broken(Breakage.READY_STATE)) "ready" else "on_disk")
+                if (s.kind == "show") { put("sizeBytes", 2_000_000_000); put("leftBytes", 500_000_000); put("progress", 0.75) }
+                put("ids", t.getValue("ids"))
+            }
+        }
+        call.json(buildJsonObject { put("statuses", JsonArray(statuses)) })
+    }
+
+    private fun contentType() = if (broken(Breakage.NOT_JSON_TYPE)) ContentType.Text.Plain else ContentType.Application.Json
+
+    private suspend fun ApplicationCall.json(body: JsonElement) = respondText(body.toString(), contentType(), HttpStatusCode.OK)
+
+    private suspend fun ApplicationCall.error(status: Int, error: String, said: String? = null) {
+        val code = HttpStatusCode.fromValue(status)
+        if (broken(Breakage.ERRORS_AS_TEXT)) return respondText(said ?: error, ContentType.Text.Plain, code)
+        respondText(buildJsonObject { put("error", error); said?.let { put("said", it) } }.toString(), contentType(), code)
+    }
+
+    private companion object {
+        const val PASSWORD = "fake-source"
+        val CODE_LIFE = 10.minutes
+        const val WRONG_CODES = 5
+        const val MAX_WRONG_AN_HOUR = 20
+        const val DEFAULT_LIMIT = 500
+        const val MAX_LIMIT = 1000
+
+        fun time(raw: String?): Instant? = raw?.takeIf { it.endsWith("Z") }?.let { runCatching { Instant.parse(it) }.getOrNull() }
+    }
+}
+
+private val JsonObject.id get() = getValue("id").jsonPrimitive.int
+private val JsonObject.name get() = getValue("description").jsonObject.getValue("name").jsonPrimitive.content
+private val JsonObject.ids get() = getValue("ids").jsonObject.mapValues { it.value.jsonPrimitive.content }
+private fun JsonObject.string(key: String) = get(key)?.jsonPrimitive?.contentOrNull
+
+/** The fake's made-up library: five shows and three films, with ids that skip about, as real ones do. */
+private object Data {
+    private val now: Instant = Instant.now().truncatedTo(ChronoUnit.SECONDS)
+
+    fun shows(withAFilm: Boolean): List<JsonObject> {
+        val shows = listOf(
+            show(3, "Harbour Lights", mapOf("tvdb" to "300001", "tmdb" to "90001", "imdb" to "tt9000001")),
+            show(5, "The Long Field", mapOf("tvdb" to "300002", "imdb" to "tt9000002")), // no TMDB id: never required
+            show(8, "Quiet Station", mapOf("tvdb" to "300003", "tmdb" to "90003")),
+            show(13, "North of Nowhere", mapOf("tvdb" to "300004", "tmdb" to "90004")),
+            show(21, "Small Hours", mapOf("tmdb" to "90005", "anidb" to "4471")), // a catalogue the kit doesn't know
+        )
+        return if (withAFilm) shows + film(34, "A Film Among Shows", 2001) else shows
+    }
+
+    fun films() = listOf(film(2, "Paper Moonrise", 1998), film(4, "The Ninth Bridge", 2011), film(6, "Glasshouse", 2024))
+
+    private fun show(id: Int, name: String, ids: Map<String, String>) = buildJsonObject {
+        put("id", id); put("kind", "show"); put("ids", JsonObject(ids.mapValues { JsonPrimitive(it.value) }))
+        put("path", "/data/tv/$name"); put("wanted", true); put("hasFile", true); put("files", 4); put("aired", 6); put("ended", false)
+        putJsonArray("seasons") {
+            add(buildJsonObject { put("number", 1); put("wanted", true); put("files", 3); put("aired", 3); put("total", 3) })
+            add(buildJsonObject { put("number", 2); put("wanted", true); put("files", 1); put("aired", 3); put("total", 4); put("airsNext", true) })
+        }
+        put("addedAt", "2026-11-02T18:00:00Z")
+        putJsonObject("description") { put("name", name); put("year", 2020) }
+    }
+
+    private fun film(id: Int, name: String, year: Int) = buildJsonObject {
+        put("id", id); put("kind", "movie"); putJsonObject("ids") { put("tmdb", "${70000 + id}"); put("imdb", "tt80000$id") }
+        put("path", "/data/movies/$name ($year)"); put("file", "/data/movies/$name ($year)/$name.mkv")
+        put("fileAddedAt", "2026-11-03T18:00:00Z"); put("wanted", true); put("hasFile", true)
+        putJsonObject("description") { put("name", name); put("year", year) }
+    }
+
+    fun episodes(show: JsonObject): List<JsonObject> {
+        if (show.getValue("kind").jsonPrimitive.content != "show") return emptyList()
+        val id = show.id
+        return listOf(1 to 1, 1 to 2, 1 to 3, 2 to 1, 2 to 2, 2 to 3).mapIndexed { i, (season, number) ->
+            buildJsonObject {
+                put("id", id * 100 + i + 1); put("title", id); put("season", season); put("number", number); put("wanted", true)
+                if (i < 4) { put("file", "${show.string("path")}/Season $season/E$number.mkv"); put("fileId", id * 100 + i + 1) }
+                putJsonObject("description") { put("name", "Episode $number") }
+            }
+        }
+    }
+
+    fun files(title: JsonObject): List<JsonObject> =
+        if (title.getValue("kind").jsonPrimitive.content == "movie") {
+            listOf(buildJsonObject { put("id", title.id * 10); put("path", title.string("file")!!); put("sizeBytes", 4_000_000_000) })
+        } else {
+            episodes(title).filter { it["file"] != null }.map { e ->
+                buildJsonObject {
+                    put("id", e.getValue("fileId").jsonPrimitive.int); put("path", e.string("file")!!); put("sizeBytes", 1_000_000_000)
+                    put("season", e.getValue("season").jsonPrimitive.int); put("numbers", buildJsonArray { add(e.getValue("number")) })
+                }
+            }
+        }
+
+    fun imports(titles: List<JsonObject>): List<JsonObject> = titles.take(2).mapIndexed { i, t ->
+        buildJsonObject { put("title", t.id); put("name", t.name); put("ids", t.getValue("ids")); put("at", now.minus((i + 1) * 2L, ChronoUnit.DAYS).toString()) }
+    } + buildJsonObject { put("title", titles.last().id); put("at", now.minus(30, ChronoUnit.DAYS).toString()) }
+
+    fun upcoming(titles: List<JsonObject>): List<JsonObject> = listOf(
+        buildJsonObject { put("title", titles.first().id); put("season", 2); put("number", 4); put("at", now.plus(2, ChronoUnit.DAYS).toString()) },
+        buildJsonObject { put("title", titles.first().id); put("at", now.plus(90, ChronoUnit.DAYS).toString()) },
+    )
+}

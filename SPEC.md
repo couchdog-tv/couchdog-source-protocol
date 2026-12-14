@@ -20,6 +20,7 @@ Words: **Couchdog** is the household's server. A **connector** is one program at
   Couchdog").
 - **Times** are RFC 3339 in UTC with `Z` (`2026-12-13T20:15:00Z`; fractions of a second allowed). **Dates** (a release,
   an air date) are `YYYY-MM-DD`. In a query string, a time is percent-encoded like any value. **Sizes** are bytes.
+- Every body is sent with `Content-Type: application/json`, errors included.
 
 ## 2. The handshake
 
@@ -55,7 +56,7 @@ a connector is recognised on the network. It says nothing secret. Answer: `hands
   handshake says which one the connector was written to; a reader written to an older one still reads it (§1).
   Couchdog sends a connector only what its revision defines.
 - With no major in common, Couchdog says so in the source's health ("needs updating"). It never fails silently.
-- The conformance kit checks a connector against every major it lists, at the revision it says.
+- The conformance kit (`kit/`) checks a connector against every major it lists, at the revision it says.
 
 ## 4. Ids
 
@@ -79,8 +80,9 @@ A connector can be paired with several Couchdogs (a test server and the househol
 Couchdog with several connectors.
 
 1. **The connector shows a code**: 6 digits, valid for 10 minutes, used once, in its log and on its own page. Where
-   it's reached over HTTPS it also shows its certificate's **check**: the first 8 characters of its SHA-256
-   fingerprint, in base32.
+   it's reached over HTTPS it also shows its certificate's **check**: the first 8 characters of the SHA-256 of its
+   certificate (DER-encoded), in base32 (RFC 4648's alphabet, upper case, no padding). Its SHA-256 starting
+   `e3b0c44298…`, the check is `4OYMIQUY`.
 2. **Someone enters the code in Couchdog**, with the connector's address. Over HTTPS, Couchdog shows the check of the
    certificate it sees and asks them to confirm it's the one the connector shows. Then Couchdog calls `POST
    /couchdog/pair` on the connector (`pairing.json#/$defs/Request`).
@@ -92,9 +94,12 @@ Couchdog's certificate fingerprint if its address is HTTPS (the connector pins i
 being paired, and whether it **adopts** an id Couchdog already had; and Couchdog's **path space**.
 
 Rules:
-- **Codes**: a wrong code counts against it; after 5 wrong codes the connector makes a new one, and it accepts at most
-  20 pairing calls an hour. A pairing request repeated with the same code and `couchdog.instance` within the code's 10
-  minutes (an answer that was lost) gets the same answer again.
+- **Codes**: a wrong code counts against it; after 5 wrong codes the connector makes a new one, and past 20 wrong
+  codes in an hour it answers `too_many`. A code is used by the pairing it makes, and is wrong from then on
+  (`wrong_code`), except that the same request repeated with the same code and `couchdog.instance` within the code's
+  10 minutes (an answer that was lost) gets the same answer again. A request refused for anything but its code
+  (`bad_request`, `unknown_source`, `cannot_adopt`, `path_mismatch`) neither uses the code nor counts against it, so
+  it can be corrected and sent again.
 - **Pairing again**: a pairing from a Couchdog `instance` the connector is already paired with replaces the old one:
   old tokens and streams end. New streams start (§7).
 - **Sources**: the request names at least one of the connector's sources; it can leave some out. A key the connector
@@ -113,7 +118,7 @@ Rules:
   HTTPS: each side keeps the other's certificate from pairing and refuses any other. Nothing in this protocol is meant
   to be reachable from the internet.
 - **Unpairing**: Couchdog calls `DELETE /couchdog/pair` with the pairing's token, and the connector forgets the
-  tokens and streams. Unpaired on the connector's side (its own page), it does the same; Couchdog learns it from a
+  tokens and streams, answering `204`; that token is `unauthorized` from then on. Unpaired on the connector's side (its own page), it does the same; Couchdog learns it from a
   `401` and says so in the source's health.
 - Pairing errors (`Error`, §6.6): `wrong_code` (401), `code_expired` (410), `too_many` (429), `unknown_source` (400),
   `cannot_adopt` (409), `path_mismatch` (409).
@@ -128,12 +133,12 @@ Under `/couchdog/v1/sources/{sourceId}/`. Schemas: `calls.json` (named below by 
 |---|---|---|
 | `GET titles?after=&limit=` | | `TitlePage` |
 | `GET titles/{id}` | | `Title` |
-| `GET titles?ids=` | | `Titles` (those matching any of the ids, usually one) |
+| `GET titles?ids=` | | `Titles` (those matching any of the ids, usually one; none is `{"titles": []}`) |
 | `GET titles/{id}/episodes?pictures=` | | `Episodes` (shows) |
 | `GET episodes/{id}/show` | | `ShowOf` |
 | `POST get` | `GetRequest` | `GetAnswer` |
 | `POST stop` | `StopRequest` | `Said` |
-| `GET disk` | | `Disk`, or `404` when it can't say |
+| `GET disk` | | `Disk`, or `404` (`not_found`) when it can't say |
 | `GET imports?since=` | | `Imports`: what came into the library since then |
 | `GET health` | | `Health` (§8) |
 | `GET upcoming?from=&to=` | | `UpcomingList`: what it expects to air or come out then |
@@ -141,7 +146,8 @@ Under `/couchdog/v1/sources/{sourceId}/`. Schemas: `calls.json` (named below by 
 | `GET events?stream=&after=` | | `EventPage` (§7) |
 
 - **`titles` comes in pages**, in order of id: `after` (an id; none for the first page) and `limit` (default 500, at
-  most 1000). The answer has `next` (the `after` for the next page) while there are more.
+  most 1000; a larger one is read as 1000). The answer has `next` (the `after` for the next page) while there are
+  more.
 - **`get`** names the title by `ids`. `seasons` are the ones asked for (Couchdog has already decided how many). With
   `episode`, `seasons` is exactly one season and only that episode is asked for. `shown` is how Couchdog showed the
   episode, for a source that wants it. The answer: the source's `title` id; the `episodes` it now wants (ids; empty for
@@ -196,7 +202,8 @@ answers once it has started.
 ### 6.6 Errors
 
 Any call can answer an error status with `Error` (`{error, said?}`; `said` in words for the person where it helps).
-A reader that doesn't know an `error` goes by the status.
+A reader that doesn't know an `error` goes by the status. A query a source can't read (an `ids` that isn't a JSON
+object, a time that isn't one) is `bad_request`.
 
 | Status | `error` |
 |---|---|

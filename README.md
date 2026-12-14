@@ -12,9 +12,36 @@ This repository holds:
 - `examples/`: examples of each message, and in `examples/invalid/` messages the spec forbids. `scripts/check.py`
   checks that every example is valid and every invalid one is refused, formats included (CI runs it on every pull
   request: `pip install "jsonschema[format-nongpl]>=4.18"`, then `python3 scripts/check.py`).
-- later, the **conformance kit**: tests any source can run against itself, with a stand-in Couchdog to take its
-  events.
+- `kit/`: the **conformance kit**, which checks a connector against the spec as Couchdog meets it (below).
 
 It's MIT licensed, so a source can be under any licence, closed ones included.
 
 The design and why it's shaped this way: `docs/sources.md`, section 5, in Couchdog's repository.
+
+## The conformance kit
+
+One command checks a running connector: it pairs with it as Couchdog does (the handshake, the code, the certificate
+over HTTPS), checks every core read of each source and the reads of every piece it lists (their shapes against
+`schemas/`, paging, `ids`, paths, the error table, timeouts), its tokens, and unpairs. Each check names the section of
+`SPEC.md` it checks; the run ends with what passed and failed, and what the kit doesn't check yet. Events (with a
+stand-in Couchdog) and actions (with their `Idempotency-Key`) come in the kit's next parts.
+
+It needs Java 21 or later. Build it (`cd kit && ./gradlew shadowJar`, or take the `couchdog-conformance` artifact of
+this repository's CI), then, with the connector showing a pairing code:
+
+```sh
+java -jar kit/build/libs/couchdog-conformance.jar --address http://localhost:8790 --code 123456
+```
+
+- **Over HTTPS**, give the certificate check the connector shows (`--check ABCD2345`), or confirm it when asked.
+- **The code is used up** by the run; the connector shows a new one. The kit unpairs at the end, whatever happened.
+- **Folders**: Couchdog's roots are `/` unless given (`--roots /data/tv,/data/movies`, `--space media_server`).
+- **In CI**: `--ci` never asks anything, `--json report.json` writes the results, and the exit code is 0 when every
+  check passed, 1 when one failed and 2 when the kit couldn't run. A connector's CI starts it, reads the code it
+  shows, and runs the kit.
+- **To see a run**, the kit serves a fake connector: `java -jar couchdog-conformance.jar fake-source` prints its
+  address and code (`--https` for a certificate of its own, `--break pages-skip` to see a failure; `--help` lists
+  them). The kit's own tests run it against the fake, passing it as it is and failing it broken each way.
+
+The kit is Kotlin on the JVM, as Couchdog's own client is, so both read the protocol the same way; it checks against
+the schemas of the commit it was built from.
