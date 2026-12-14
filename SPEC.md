@@ -119,8 +119,9 @@ Rules:
   connector refuses a call for a `SourceId` its token wasn't paired for (`forbidden`), and Couchdog refuses events for
   one.
 - **Transport**: on the same machine, the containers' own network or a tailnet, plain HTTP is allowed. Across a LAN,
-  HTTPS: each side keeps the other's certificate from pairing and refuses any other. Nothing in this protocol is meant
-  to be reachable from the internet.
+  HTTPS: each side keeps the other's certificate from pairing and refuses any other. A pinned certificate is matched by
+  its SHA-256 alone, never by the name it was made for or who signed it (each side's is its own, self-signed). Nothing
+  in this protocol is meant to be reachable from the internet.
 - **Unpairing**: Couchdog calls `DELETE /couchdog/pair` with the pairing's token, and the connector forgets the
   tokens and streams, answering `204`; that token is `unauthorized` from then on. Unpaired on the connector's side (its
   own page), it does the same; Couchdog learns it from a `401` and says so in the source's health.
@@ -148,6 +149,7 @@ Under `/couchdog/v1/sources/{sourceId}/`. Schemas: `calls.json` (named below by 
 | `GET upcoming?from=&to=` | | `UpcomingList`: what it expects to air or come out then |
 | `GET titles/{id}/files` | | `Files` |
 | `GET events?stream=&after=` | | `EventPage` (§7) |
+| `POST events/test` | | `Said`: a `test` event written to its stream and sent (§7) |
 
 - **`titles` comes in pages**, in order of id: `after` (an id; none for the first page) and `limit` (default 500, at
   most 1000; a larger one is read as 1000). The answer has `next` (the `after` for the next page) while there are
@@ -232,10 +234,20 @@ at most 100 events in the order they happened. Answer: `EventAnswer`, `{taken}`.
 - **`taken` is the last number Couchdog has taken in that stream, with none missing before it.** Couchdog takes
   events in order from `taken + 1`; at a gap it stops and answers. It keeps `taken` across restarts.
 - **The source resends everything after `taken`, in order, until it's taken.** An event at or below `taken` is
-  skipped, so a repeat does nothing and nothing arrives out of order.
+  skipped, so a repeat does nothing and nothing arrives out of order. A delivery that fails (no answer, its token
+  refused, Couchdog not ready, any error but `unknown_stream`) is tried again within a minute, and for as long as it
+  fails; so is what a batch taken only in part left untaken.
 - **An event Couchdog can't read** (malformed, or of a type it knows but missing a field) is taken and skipped,
   logged, and never blocks the stream. A type it doesn't know is taken and ignored.
 - **A stream Couchdog doesn't know** (unpaired, replaced) is answered `unknown_stream`: the source stops sending on it.
+  Couchdog keeps the SHA-256 of every events token it has revoked (unpairing, or a pairing replaced) and answers
+  events sent with one `unknown_stream` too, so a connector that missed the unpairing stops. Events with a token it
+  never issued are `unauthorized`; with the right token for a `SourceId` it wasn't paired for, `forbidden`.
+- **A test event**: `POST events/test` (Couchdog's token; an action, §6.4, so with an `Idempotency-Key`; no body)
+  makes the source write a `test` event (`{seq, at, type: "test"}`) to its stream and send it like any other,
+  answering `Said` once it's written, not once it's taken. Couchdog asks for one to see events arrive (when pairing,
+  and the conformance kit in its runs) and otherwise takes it and does nothing with it. A source may answer
+  `too_many` past 30 an hour.
 - **A source keeps each stream's events for 7 days**, readable with `GET events?stream=&after=` in pages (`EventPage`,
   at most 100, with `next`). Couchdog reads it as it starts and whenever it finds itself behind (health's
   `eventsSent`, §8). Asked for numbers older than it keeps: `gone`.
@@ -253,6 +265,7 @@ Events (`events.json#/$defs/Event`), each `{seq, at, type, ...}`:
 | `files_gone` | `paths` | files (or a title's whole folder) left the library |
 | `files_renamed` | `renames: [{from, to}]` | the same files at new paths |
 | `files_replaced` | `replacements: [{from, to}]` | an upgrade replaced files; sent after their `files_gone` |
+| `test` | | asked for with `POST events/test`: nothing happened |
 
 Paths are in the pairing's path space (§5).
 

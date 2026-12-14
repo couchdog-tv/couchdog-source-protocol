@@ -13,7 +13,11 @@ import kotlin.time.Duration.Companion.seconds
 
 /** The kit passes a connector that keeps to the spec, and fails one broken in each way it checks. */
 class KitTest {
-    private val quick = Timeouts(health = 700.milliseconds, read = 5.seconds)
+    private val quick = Timeouts(health = 700.milliseconds, read = 5.seconds, action = 5.seconds, retry = 2.seconds)
+
+    /** A fake that sends its events again quickly, and is slow (when broken so) past what the kit waits for. */
+    private fun fake(breakages: Set<Breakage> = emptySet(), revision: Int = 1) =
+        FakeSource(breakages, slow = 3.seconds, revision = revision, retry = 50.milliseconds)
 
     /**
      * Runs the kit against [fake], and holds every run to the kit's two promises: it leaves no pairing behind, and
@@ -47,44 +51,45 @@ class KitTest {
 
     @Test
     fun `a connector that keeps to the spec passes every check`() {
-        val report = run(FakeSource())
+        val report = run(fake())
         val failed = report.results.filter { it.outcome == Outcome.FAIL }
         assertTrue(failed.isEmpty(), "failed: ${failed.joinToString { "${it.id} ${it.problems}" }}")
         // Everything ran: both sources' reads, the pieces each lists and doesn't, tokens and unpairing.
         for (id in listOf("handshake.answers", "pairing.pairs", "pairing.answer-lost", "pairing.code-used-once", "shows.titles.pages",
             "shows.episodes.show", "films.disk", "shows.downloads.status", "films.qualities", "films.lookup", "shows.lookup-tvdb",
-            "shows.unsupported", "films.unsupported", "shows.paths", "auth.other-source", "pairing.unpair")) {
+            "shows.unsupported", "films.unsupported", "shows.paths", "auth.other-source", "pairing.unpair", "shows.events.unreached",
+            "shows.events.resent", "shows.events.after-taken", "shows.events.caught-up", "shows.events.readable", "films.events.test",
+            "films.events.after-taken", "events.strays")) {
             assertEquals(listOf(Outcome.PASS), report.outcome(id), id)
         }
     }
 
     @Test
     fun `over HTTPS, it pairs once the certificate's check is the one shown`() {
-        val report = run(FakeSource(), https = true)
+        val report = run(fake(), https = true)
         assertEquals(listOf(Outcome.PASS), report.outcome("transport.certificate"))
         assertEquals(0, report.failed, report.results.filter { it.outcome == Outcome.FAIL }.toString())
     }
 
     @Test
     fun `over HTTPS, another check stops it before anything is sent`() {
-        val report = run(FakeSource(), https = true, check = { "AAAAAAAA" })
+        val report = run(fake(), https = true, check = { "AAAAAAAA" })
         assertEquals(listOf(Outcome.FAIL), report.outcome("transport.certificate"))
         assertEquals(1, report.results.size)
     }
 
     @Test
     fun `a connector written to a later revision is one the kit can't judge, not a failure`() {
-        val report = run(FakeSource(revision = 2))
+        val report = run(fake(revision = 2))
         assertTrue(report.cannotRun!!.contains("newer kit"))
         assertEquals(0, report.failed)
     }
 
     @Test
-    fun `an https Couchdog address is refused before anything is sent`() {
-        val fake = FakeSource()
-        val report = run(fake, options = { it.copy(couchdogAddress = "https://couchdog.lan:8788") })
-        assertTrue(report.cannotRun != null)
-        assertTrue(report.results.isEmpty())
+    fun `events reach a stand-in Couchdog over HTTPS, its certificate pinned`() {
+        val report = run(fake(), options = { it.copy(couchdogHttps = true) })
+        assertEquals(0, report.failed, report.results.filter { it.outcome == Outcome.FAIL }.toString())
+        assertEquals(listOf(Outcome.PASS), report.outcome("films.events.test"))
     }
 
     @Test
@@ -99,10 +104,18 @@ class KitTest {
         assertFalse(insideRoots("""D:\Media\..\x.mkv""", listOf("""D:\Media""")))
     }
 
+    @Test
+    fun `an event it can't read is noted, and the rest of its events still go through`() {
+        val report = run(fake(setOf(Breakage.MALFORMED_EVENT)))
+        assertEquals(listOf(Outcome.FAIL), report.outcome("shows.events.delivery"))
+        assertEquals(listOf(Outcome.PASS), report.outcome("shows.events.caught-up"))
+        assertEquals(listOf(Outcome.PASS), report.outcome("shows.events.test"))
+    }
+
     @ParameterizedTest
     @EnumSource(Breakage::class)
     fun `a broken connector fails the check for what's broken`(breakage: Breakage) {
-        val report = run(FakeSource(setOf(breakage), slow = 1500.milliseconds), keepsPairings = breakage == Breakage.UNPAIR_KEEPS_TOKEN)
+        val report = run(fake(setOf(breakage)), keepsPairings = breakage == Breakage.UNPAIR_KEEPS_TOKEN)
         val outcomes = report.outcome(breakage.fails)
         assertTrue(Outcome.FAIL in outcomes, "${breakage.flag} should fail ${breakage.fails}, got $outcomes")
     }

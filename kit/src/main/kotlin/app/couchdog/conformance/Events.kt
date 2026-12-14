@@ -1,0 +1,198 @@
+package app.couchdog.conformance
+
+import kotlinx.serialization.json.JsonObject
+import java.time.Instant
+import kotlin.time.Duration
+import kotlin.time.toJavaDuration
+
+/**
+ * The events part of a run (spec §7, §8): what the connector sent the [standIn] while it was paired, driven through
+ * the stand-in's stages (its token refused, a batch taken in part, then taken), and what its health and its events
+ * read say of them.
+ */
+internal class Events(
+    private val wire: Wire,
+    private val token: String,
+    private val sources: List<Paired>,
+    private val standIn: StandIn,
+    private val address: String,
+    private val options: Options,
+    private val report: Report,
+) {
+    private val timeouts = options.timeouts
+
+    fun run() {
+        report.section("Events (§7), through the stand-in Couchdog at $address")
+        val logs = sources.associateWith { standIn.log(it.stream) }
+        // Test events (§7), asked for while the stand-in still refuses them, so the connector holds several to resend.
+        val asked = sources.associateWith { source -> askForTests(source) }
+        // Each stream's first batch: within a minute after a test event was written, else whenever something happens
+        // in the connector, for as long as asked.
+        val wait = if (asked.values.any { it.written > 0 }) maxOf(options.eventsWait, timeouts.retry) else options.eventsWait
+        waitUntil(wait) { logs.values.all { log -> standIn.read { log.batches.isNotEmpty() } } }
+        val quiet = logs.filterValues { log -> standIn.read { log.batches.isEmpty() } }.keys
+        if (quiet.isNotEmpty()) {
+            report.note("No events yet on ${quiet.joinToString { "${it.key} (${it.stream})" }}: make something happen in the connector during the run (an import, a download) to have them checked, with --events-wait")
+        }
+        val active = logs.filterKeys { it !in quiet }
+        refusals(active)
+        resends(active)
+        for ((source, log) in logs) {
+            checks(source, log, source in quiet)
+            testArrived(source, log, asked.getValue(source))
+        }
+        standIn.read { standIn.noise }.takeIf { it > 0 }?.let {
+            report.note("$it batches came from something other than the connector (a token it was never given): refused, and not counted against it")
+        }
+        report.check("events.strays", "§7", "Every batch it sent carried the events token, and was an EventBatch on a stream it was given") {
+            standIn.read { standIn.strays.toList() }.forEach { expect(false) { it } }
+        }
+    }
+
+    /** While the stand-in refuses its token, health says it can't reach Couchdog (spec §8); then the stand-in takes them. */
+    private fun refusals(active: Map<Paired, StandIn.StreamLog>) {
+        val sawUnreached = mutableSetOf<Paired>()
+        waitUntil(timeouts.retry) {
+            for ((source, log) in active) {
+                if (log.stage != StandIn.Stage.REFUSING || source in sawUnreached) continue
+                val health = runCatching { wire.call("GET", root(source) + "health", timeouts.health, token = token) }.getOrNull()
+                val reaches = health?.takeIf { it.ok }?.json as? JsonObject
+                if (reaches != null && reaches.get("reachesCouchdog")?.toString() != "true") {
+                    sawUnreached += source
+                    standIn.read { log.moveTo(StandIn.Stage.PARTIAL) }
+                }
+            }
+            sawUnreached.size == active.size
+        }
+        for ((source, log) in active) {
+            report.check("${source.key}.events.unreached", "§8", "While Couchdog refuses its token, health says reachesCouchdog: false") {
+                expect(source in sawUnreached) { "health never said reachesCouchdog: false in the ${timeouts.retry.inWholeSeconds} s after its events were first refused" }
+            }
+            standIn.read { if (log.stage == StandIn.Stage.REFUSING) log.moveTo(StandIn.Stage.PARTIAL) }
+        }
+    }
+
+    /** It resends after the refusals, from the start; and after a batch taken in part, from just after it (spec §7). */
+    private fun resends(active: Map<Paired, StandIn.StreamLog>) {
+        // Each stream's next batch comes when it tries again: within a minute (spec §7).
+        waitUntil(timeouts.retry) { active.values.all { standIn.read { it.firstAfterRefusals != null } } }
+        waitUntil(timeouts.retry) { active.values.all { standIn.read { it.partialTaken == null || it.firstAfterPartial != null } } }
+        for ((source, log) in active) {
+            report.check("${source.key}.events.resent", "§7", "After its events were refused, it sends them again, from 1, within a minute") {
+                val first = standIn.read { log.firstAfterRefusals } ?: fail("no batch in the ${timeouts.retry.inWholeSeconds} s after the refusals ended")
+                expect(first == 1L) { "the first batch taken started at $first, not 1" }
+            }
+            report.check("${source.key}.events.after-taken", "§7", "After a batch taken only in part, it sends from just after what was taken") {
+                val (partial, next) = standIn.read { log.partialTaken to log.firstAfterPartial }
+                if (partial == null) skip("its batches had one event each, so none could be taken in part")
+                if (next == null) fail("nothing more in the ${timeouts.retry.inWholeSeconds} s after $partial was taken")
+                expect(next == partial + 1) { "taken was $partial, and its next batch started at $next" }
+            }
+        }
+    }
+
+    /** What asking for test events got: how many were answered as written, and what was wrong. */
+    private class Asked(val written: Int, val problems: List<String>)
+
+    private fun askForTests(source: Paired): Asked {
+        var written = 0
+        val problems = mutableListOf<String>()
+        repeat(TESTS) {
+            try {
+                val answer = wire.call("POST", root(source) + "events/test", timeouts.action, token = token, headers = mapOf("Idempotency-Key" to "kit-test-${java.util.UUID.randomUUID()}"))
+                val shape = if (answer.ok) Schemas.problems(answer.text, "types.json#/\$defs/Said") else listOf("not a success")
+                if (shape.isEmpty()) written++ else problems += "$answer, not a Said: ${shape.joinToString("; ")}"
+            } catch (e: Unanswered) {
+                problems += e.message.orEmpty()
+            }
+        }
+        return Asked(written, problems)
+    }
+
+    private fun testArrived(source: Paired, log: StandIn.StreamLog, asked: Asked) {
+        report.check("${source.key}.events.test", "§7", "POST events/test answers Said, and its test event arrives") {
+            asked.problems.forEach { expect(false) { it } }
+            val arrived = standIn.read { log.events.values.count { it.string("type") == "test" } }
+            expect(arrived >= asked.written) { "${asked.written} test events were asked for, and $arrived arrived" }
+        }
+    }
+
+    private fun checks(source: Paired, log: StandIn.StreamLog, quiet: Boolean) {
+        report.check("${source.key}.events.delivery", "§7", "Its batches are numbered from 1, rising by one, each from just after what was taken") {
+            if (quiet) skip("no events")
+            standIn.read { log.problems.toList() }.forEach { expect(false) { it } }
+            val firstSeq = standIn.read { log.batches.firstOrNull()?.seqs?.firstOrNull() }
+            expect(firstSeq == null || firstSeq == 1L) { "its stream's first batch started at $firstSeq: a new stream starts at 1" }
+        }
+        report.check("${source.key}.events.caught-up", "§7, §8", "Everything it wrote is taken, and its health's eventsSent says so") {
+            if (quiet) skip("no events")
+            var sent: Long? = null
+            var reaches: String? = null
+            val settled = waitUntil(timeouts.retry) {
+                val health = runCatching { wire.call("GET", root(source) + "health", timeouts.health, token = token) }.getOrNull()
+                val json = health?.takeIf { it.ok }?.json as? JsonObject
+                sent = json?.obj("eventsSent")?.long(source.stream)
+                reaches = json?.get("reachesCouchdog")?.toString()
+                sent != null && sent == standIn.read { log.taken } && reaches == "true"
+            }
+            if (!settled) {
+                fail("after ${timeouts.retry.inWholeSeconds} s, health says eventsSent ${sent ?: "(none for ${source.stream})"} and reachesCouchdog ${reaches ?: "false"}; the stand-in has taken ${standIn.read { log.taken }}")
+            }
+        }
+        report.check("${source.key}.events.readable", "§7", "GET events?stream=&after= gives back what it sent, a page at a time") {
+            if (quiet) skip("no events")
+            val taken = standIn.read { log.events.toMap() }
+            val read = mutableListOf<JsonObject>()
+            var after = 0L
+            var pages = 0
+            while (true) {
+                val page = validObject(
+                    wire.call("GET", root(source) + "events", timeouts.read, listOf("stream" to source.stream, "after" to "$after"), token),
+                    "calls.json#/\$defs/EventPage",
+                )
+                val events = page.objects("events")
+                if (events.size > EVENTS_PAGE) fail("a page of ${events.size} events: at most $EVENTS_PAGE")
+                events.firstOrNull()?.long("seq")?.let { expect(it == after + 1) { "after=$after started at $it" } }
+                read += events
+                val next = page.long("next") ?: break
+                if (next <= after) fail("next $next after $after")
+                after = next
+                if (++pages > MAX_PAGES) fail("more than $MAX_PAGES pages")
+            }
+            val bySeq = read.associateBy { it.long("seq")!! }
+            for ((seq, event) in taken) {
+                val again = bySeq[seq]
+                if (again == null) {
+                    expect(false) { "event $seq was sent, and isn't in its events" }
+                } else {
+                    // The same time however it's written (`…:00Z`, `…:00.000Z`).
+                    val sameTime = runCatching { Instant.parse(again.string("at")) == Instant.parse(event.string("at")) }.getOrDefault(false)
+                    expect(again.string("type") == event.string("type") && sameTime) {
+                        "event $seq was sent as ${event.string("type")} at ${event.string("at")}, and reads as ${again.string("type")} at ${again.string("at")}"
+                    }
+                }
+            }
+        }
+    }
+
+    private fun root(source: Paired) = "/couchdog/v1/sources/${source.sourceId}/"
+
+    private companion object {
+        const val EVENTS_PAGE = 100
+
+        /** Test events asked for on each stream: more than one, so a batch can be taken in part. */
+        const val TESTS = 3
+        const val MAX_PAGES = 10_000
+        const val POLL_MS = 100L
+
+        /** Polls [done] until it's true or [within] passes; whether it came true. */
+        fun waitUntil(within: Duration, done: () -> Boolean): Boolean {
+            val end = Instant.now().plus(within.toJavaDuration())
+            while (true) {
+                if (done()) return true
+                if (Instant.now().isAfter(end)) return false
+                Thread.sleep(POLL_MS)
+            }
+        }
+    }
+}
