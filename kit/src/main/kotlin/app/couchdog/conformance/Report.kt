@@ -17,7 +17,7 @@ class CheckFailed(message: String) : Exception(message)
 class Skipped(message: String) : Exception(message)
 
 /** The kit can't go on (no handshake, no pairing): what's been checked so far stands. */
-class Stop(message: String) : Exception(message)
+open class Stop(message: String) : Exception(message)
 
 /** Inside one check: [expect] notes a problem and goes on; [fail] notes one and ends the check. */
 class Checking(

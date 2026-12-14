@@ -1,6 +1,7 @@
 package app.couchdog.conformance
 
 import app.couchdog.conformance.fake.Breakage
+import app.couchdog.conformance.fake.CANNOT_RUN
 import app.couchdog.conformance.fake.FakeSource
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.EnumSource
@@ -35,7 +36,11 @@ class KitTest {
         val lines = mutableListOf<String>()
         try {
             val report = Report { lines += it }
-            Kit(options(Options(started.address, fake.code, check = check(started.check), timeouts = quick)), report).run()
+            val acting = Options(
+                started.address, fake.code, check = check(started.check), timeouts = quick,
+                mayAct = true, mayDelete = true, actOn = listOf(ActOn("films", "tmdb", "70040"), ActOn("shows", "tvdb", "300055")),
+            )
+            Kit(options(acting), report).run()
             if (!keepsPairings) assertEquals(0, fake.pairingCount, "pairings left behind")
             val shown = lines.joinToString("\n") + report.json()
             // Not even part of one: any 12 characters of a token in a row.
@@ -59,7 +64,10 @@ class KitTest {
             "shows.episodes.show", "films.disk", "shows.downloads.status", "films.qualities", "films.lookup", "shows.lookup-tvdb",
             "shows.unsupported", "films.unsupported", "shows.paths", "auth.other-source", "pairing.unpair", "shows.events.unreached",
             "shows.events.resent", "shows.events.after-taken", "shows.events.caught-up", "shows.events.readable", "films.events.test",
-            "films.events.after-taken", "events.strays")) {
+            "films.events.after-taken", "events.strays", "shows.actions.key-missing", "films.actions.key-too-long",
+            "shows.actions.unsupported", "films.actions.not-found", "shows.idempotency.repeat", "films.idempotency.conflict",
+            "shows.idempotency.concurrent", "films.act.get", "films.act.get.claim", "shows.act.get.claim", "films.act.get.repeat", "shows.act.get.again", "shows.act.search",
+            "shows.act.rename", "shows.act.choose", "films.act.quality", "shows.act.stop", "films.act.stop", "films.act.delete")) {
             assertEquals(listOf(Outcome.PASS), report.outcome(id), id)
         }
     }
@@ -112,10 +120,36 @@ class KitTest {
         assertEquals(listOf(Outcome.PASS), report.outcome("shows.events.test"))
     }
 
+    @Test
+    fun `without --may-act, nothing it sends changes anything`() {
+        val fake = fake()
+        val report = run(fake, options = { it.copy(mayAct = false, mayDelete = false, actOn = emptyList()) })
+        assertEquals(0, report.failed, report.results.filter { it.outcome == Outcome.FAIL }.toString())
+        assertFalse(fake.changed, "the fake was changed")
+        assertTrue(report.results.none { ".act." in it.id })
+    }
+
+    @Test
+    fun `a title it already keeps isn't acted on, and the run stops touching nothing`() {
+        val fake = fake()
+        val report = run(fake, options = { it.copy(actOn = listOf(ActOn("films", "tmdb", "70004"))) })
+        assertTrue(report.cannotRun!!.contains("already keeps"))
+        assertFalse(fake.changed, "the fake was changed")
+    }
+
     @ParameterizedTest
     @EnumSource(Breakage::class)
     fun `a broken connector fails the check for what's broken`(breakage: Breakage) {
         val report = run(fake(setOf(breakage)), keepsPairings = breakage == Breakage.UNPAIR_KEEPS_TOKEN)
+        if (breakage.fails == CANNOT_RUN) {
+            assertTrue(report.cannotRun != null, "${breakage.flag} should stop the run, exit 2")
+            if (breakage == Breakage.GET_WRONG_TITLE) {
+                // It says what get claimed, and that it's still wanted, to be stopped by hand.
+                val said = report.cannotRun!!
+                assertTrue("answered title 2" in said && "tmdb" in said && "still wanted on kit-films" in said && "by hand" in said, said)
+            }
+            return
+        }
         val outcomes = report.outcome(breakage.fails)
         assertTrue(Outcome.FAIL in outcomes, "${breakage.flag} should fail ${breakage.fails}, got $outcomes")
     }

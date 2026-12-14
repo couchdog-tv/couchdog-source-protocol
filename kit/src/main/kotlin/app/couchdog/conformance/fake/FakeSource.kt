@@ -63,6 +63,9 @@ import kotlin.time.Duration.Companion.seconds
  * The ways a [FakeSource] can be broken, each against one rule of the spec, and the check ([fails], a check id or the
  * end of one) the kit fails it with. The kit's own tests break the fake each way in turn.
  */
+/** A breakage the kit meets by refusing to go on (exit 2), not by failing a check. */
+const val CANNOT_RUN = "cannot-run"
+
 enum class Breakage(val flag: String, val fails: String, val what: String) {
     HANDSHAKE_NEEDS_TOKEN("handshake-needs-token", "handshake.answers", "the handshake asks for a token"),
     HANDSHAKE_NO_REVISION("handshake-no-revision", "handshake.answers", "the handshake leaves out revision"),
@@ -114,6 +117,17 @@ enum class Breakage(val flag: String, val fails: String, val what: String) {
     EVENTS_SENT_WRONG("events-sent-wrong", "events.caught-up", "health's eventsSent is one too many"),
     EVENTS_PAGE_TOO_BIG("events-page-too-big", "events.readable", "the events read answers more than 100 in a page"),
     NO_TEST_EVENT("no-test-event", "events.test", "events/test answers, and writes no event"),
+    KEY_NOT_REQUIRED("key-not-required", "actions.key-missing", "actions need no Idempotency-Key"),
+    LONG_KEY_ACCEPTED("long-key-accepted", "actions.key-too-long", "an Idempotency-Key over 64 characters is taken"),
+    UNLISTED_ACTIONS_ANSWER("unlisted-actions-answer", "actions.unsupported", "actions of pieces it doesn't list answer anyway"),
+    ACTION_NOT_FOUND_SAID("action-not-found-said", "actions.not-found", "an action on something it doesn't have answers Said"),
+    REPEAT_ACTS_AGAIN("repeat-acts-again", "idempotency.repeat", "the same key again acts again"),
+    CONFLICT_IGNORED("conflict-ignored", "idempotency.conflict", "the same key on another call or body answers the first answer"),
+    CONCURRENT_TWICE("concurrent-twice", "idempotency.concurrent", "the same key twice at once acts twice"),
+    GET_CLAIMS_AGAIN("get-claims-again", "act.get.again", "get claims what it already wanted"),
+    STOP_KEEPS_WANTED("stop-keeps-wanted", "act.stop", "stop leaves the title wanted"),
+    DELETE_KEEPS("delete-keeps", "act.delete", "a deleted title is still listed"),
+    GET_WRONG_TITLE("get-wrong-title", CANNOT_RUN, "get answers with a title it already kept, not the one asked for"),
     TEST_EVENT_NO_SAID("test-event-no-said", "events.test", "events/test answers 204 with no Said"),
 }
 
@@ -178,10 +192,38 @@ class FakeSource(
     private val pairings = mutableListOf<Pairing>()
     private var streamCount = 0
 
-    private class Source(val key: String, val kind: String, val name: String, val pieces: List<String>, val root: String, val titles: List<JsonObject>)
+    /** Titles `get` added from its catalogue, by source. */
+    private val added = mutableMapOf<String, MutableList<JsonObject>>()
+
+    /** Titles and seasons stopped (`shows/3`, `shows/3/1`), and titles deleted, by actions. */
+    private val unwanted = mutableSetOf<String>()
+    private val deleted = mutableSetOf<String>()
+
+    /** Whether any action changed anything: the kit's tests check that, without --may-act, none did. */
+    val changed: Boolean get() = synchronized(lock) { unwanted.isNotEmpty() || deleted.isNotEmpty() || added.values.any { it.isNotEmpty() } }
+
+    /** A source's titles as they are now, after the actions taken on them. */
+    private inner class Source(val key: String, val kind: String, val name: String, val pieces: List<String>, val root: String, private val base: List<JsonObject>) {
+        val titles: List<JsonObject>
+            get() = synchronized(lock) {
+                (base + added[key].orEmpty()).filter { "$key/${it.id}" !in deleted || broken(Breakage.DELETE_KEEPS) }.map(::now)
+            }
+
+        private fun now(t: JsonObject): JsonObject {
+            val seasons = t["seasons"]?.jsonArray?.map { s ->
+                val n = s.jsonObject.getValue("number").jsonPrimitive.int
+                JsonObject(s.jsonObject + ("wanted" to JsonPrimitive("$key/${t.id}/$n" !in unwanted)))
+            }
+            val wanted = "$key/${t.id}" !in unwanted
+            return JsonObject(t + ("wanted" to JsonPrimitive(wanted)) + (seasons?.let { mapOf("seasons" to JsonArray(it)) } ?: emptyMap()))
+        }
+    }
 
     private val sources: Map<String, Source> = listOf(
-        Source("shows", "show", "Shows", listOf("downloads", "follows_tvdb", "chooses_episodes"), "/data/tv", Data.shows(broken(Breakage.WRONG_KIND))),
+        Source(
+            "shows", "show", "Shows", listOf("downloads", "follows_tvdb", "chooses_episodes", "searches_again", "renames"), "/data/tv",
+            Data.shows(broken(Breakage.WRONG_KIND)),
+        ),
         Source("films", "movie", "Films", listOf("downloads", "deletes", "changes_quality", "finds_titles"), "/data/movies", Data.films()),
     ).associateBy { it.key }
 
@@ -284,16 +326,65 @@ class FakeSource(
                 }
             }
             post("events/test") {
-                withStream(call) { _, stream ->
-                    val key = call.request.header("Idempotency-Key") ?: return@withStream call.error(400, "bad_request", "No Idempotency-Key")
-                    if (broken(Breakage.TEST_EVENT_NO_SAID)) return@withStream call.respond(HttpStatusCode.NoContent)
-                    // The same key again does nothing more (spec §6.4).
-                    val first = synchronized(lock) { testKeys.add(stream.id + " " + key) }
-                    if (first && !broken(Breakage.NO_TEST_EVENT)) {
-                        write(stream, buildJsonObject { put("at", Instant.now().toString()); put("type", "test") })
-                    }
-                    call.json(buildJsonObject { put("said", "Test event sent") })
+                action(call, null) { _, stream, _ ->
+                    // Long enough that the same key sent twice at once finds the first still running.
+                    delay(TEST_EVENT_TAKES_MS)
+                    if (!broken(Breakage.NO_TEST_EVENT)) write(stream, buildJsonObject { put("at", Instant.now().toString()); put("type", "test") })
+                    if (broken(Breakage.TEST_EVENT_NO_SAID)) Reply(204, null) else said("Test event sent")
                 }
+            }
+            post("get") { action(call, null) { s, _, body -> get(s, body) } }
+            post("follow") { action(call, "follows_tvdb") { s, _, body -> get(s, body) } }
+            post("stop") {
+                action(call, null) { s, _, body ->
+                    val t = byIds(s, body) ?: return@action notFound()
+                    val season = (body["season"] as? JsonPrimitive)?.content?.toIntOrNull()
+                    if (!broken(Breakage.STOP_KEEPS_WANTED)) synchronized(lock) { unwanted += if (season == null) "${s.key}/${t.id}" else "${s.key}/${t.id}/$season" }
+                    said("Stopped ${t.name}")
+                }
+            }
+            post("titles/{id}/replace") { onTitle(call, "replaces_copies") { t -> said("Replacing ${t.name}") } }
+            post("titles/{id}/search") { onTitle(call, "searches_again") { t -> said("Searching for ${t.name}") } }
+            post("titles/{id}/rename") { onTitle(call, "renames") { t -> said("Nothing to rename in ${t.name}") } }
+            post("titles/{id}/quality") {
+                action(call, "changes_quality") { s, _, body ->
+                    val t = titleIn(s, call) ?: return@action notFound()
+                    if ((body["quality"] as? JsonPrimitive)?.content != "HD-1080p") return@action Reply(400, errorBody("bad_request", "No such quality"))
+                    said("${t.name} kept in HD-1080p")
+                }
+            }
+            delete("titles/{id}") {
+                action(call, "deletes") { s, _, _ ->
+                    val t = titleIn(s, call) ?: return@action notFound()
+                    synchronized(lock) { deleted += "${s.key}/${t.id}" }
+                    said("Deleted ${t.name}: in the recycle bin for 7 days")
+                }
+            }
+            delete("titles/{id}/seasons/{n}") { onSeason(call, "deletes") { t, n -> said("Deleted season $n of ${t.name}") } }
+            post("titles/{id}/delete-files") {
+                action(call, "deletes") { s, _, body ->
+                    val t = titleIn(s, call) ?: return@action notFound()
+                    val have = Data.files(t).map { it.id }.toSet()
+                    val asked = body["episodeFiles"]?.jsonArray?.map { it.jsonPrimitive.int }.orEmpty()
+                    if (asked.isEmpty() || !have.containsAll(asked)) notFound() else said("Deleted ${asked.size} files")
+                }
+            }
+            post("titles/{id}/seasons/{n}/choose") {
+                onSeason(call, "chooses_episodes") { t, n ->
+                    // Choosing a season (un)wants it; on a fake, that's all it does.
+                    said("Season $n of ${t.name} chosen")
+                }
+            }
+            post("episodes/choose") {
+                action(call, "chooses_episodes") { s, _, body ->
+                    val have = s.titles.flatMap { Data.episodes(it) }.map { it.id }.toSet()
+                    val asked = body["episodes"]?.jsonArray?.map { it.jsonPrimitive.int }.orEmpty()
+                    if (asked.isEmpty() || !have.containsAll(asked)) notFound() else said("${asked.size} episodes chosen")
+                }
+            }
+            post("queue/{item}/fix") { action(call, "fixes_stuck") { _, _, _ -> notFound() } }
+            post("downloads/control") {
+                action(call, "controls_downloads") { _, _, body -> if (body["item"] != null) notFound() else said("Downloads paused") }
             }
             get("events") {
                 withStream(call) { _, stream ->
@@ -456,6 +547,121 @@ class FakeSource(
 
     private fun newToken() = ByteArray(32).also(random::nextBytes).let { Base64.getUrlEncoder().withoutPadding().encodeToString(it) }
 
+    // Actions (spec §6.4): a key first, then the piece, then the same key's earlier answer, then the action itself.
+
+    private class Reply(val status: Int, val body: JsonObject?)
+
+    /** What an earlier action with a key was: its call and body, and its answer once it had one. */
+    private class Keyed(val call: String, val body: JsonObject, var answer: Reply?)
+
+    private val keyed = mutableMapOf<String, Keyed>()
+
+    private fun said(words: String) = Reply(200, buildJsonObject { put("said", words) })
+
+    private fun errorBody(error: String, said: String? = null) = buildJsonObject { put("error", error); said?.let { put("said", it) } }
+
+    private fun notFound() = if (broken(Breakage.ACTION_NOT_FOUND_SAID)) said("Done") else Reply(404, errorBody("not_found", "Nothing like that here"))
+
+    private suspend fun action(call: RoutingCall, piece: String?, act: suspend (Source, Stream, JsonObject) -> Reply) = withStream(call) { s, stream ->
+        val key = call.request.header("Idempotency-Key")
+        if (key == null && !broken(Breakage.KEY_NOT_REQUIRED)) return@withStream call.error(400, "bad_request", "No Idempotency-Key")
+        if (key != null && key.length > MAX_KEY && !broken(Breakage.LONG_KEY_ACCEPTED)) return@withStream call.error(400, "bad_request", "Idempotency-Key is too long")
+        if (piece != null && piece !in s.pieces && !broken(Breakage.UNLISTED_ACTIONS_ANSWER) && !broken(Breakage.UNLISTED_PIECE_ANSWERS)) {
+            return@withStream call.error(501, "unsupported", "${s.name} can't do that")
+        }
+        val text = call.receiveText()
+        val body = if (text.isBlank()) JsonObject(emptyMap()) else runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull()
+            ?: return@withStream call.error(400, "bad_request", "The body isn't a JSON object")
+        val what = "${call.request.local.method.value} ${call.request.local.uri.substringBefore('?')}"
+        val id = "${stream.id} $key"
+        if (key != null) {
+            val earlier = synchronized(lock) {
+                keyed[id].also { if (it == null && !broken(Breakage.CONCURRENT_TWICE)) keyed[id] = Keyed(what, body, null) }
+            }
+            if (earlier != null) {
+                val same = earlier.call == what && earlier.body == body
+                val answer = synchronized(lock) { earlier.answer }
+                when {
+                    !same && !broken(Breakage.CONFLICT_IGNORED) -> return@withStream call.error(409, "idempotency_conflict", "That key was used for something else")
+                    answer == null -> return@withStream call.error(409, "in_progress", "Still at it")
+                    !broken(Breakage.REPEAT_ACTS_AGAIN) -> return@withStream call.reply(answer)
+                }
+            }
+        }
+        val reply = act(s, stream, body)
+        if (key != null) synchronized(lock) { (keyed[id] ?: Keyed(what, body, null).also { keyed[id] = it }).answer = reply }
+        call.reply(reply)
+    }
+
+    private suspend fun ApplicationCall.reply(reply: Reply) {
+        if (reply.body == null) respond(HttpStatusCode.fromValue(reply.status)) else respondText(reply.body.toString(), contentType(), HttpStatusCode.fromValue(reply.status))
+    }
+
+    private fun titleIn(s: Source, call: RoutingCall): JsonObject? = call.parameters["id"]?.toIntOrNull()?.let { id -> s.titles.firstOrNull { it.id == id } }
+
+    private suspend fun onTitle(call: RoutingCall, piece: String, act: (JsonObject) -> Reply) =
+        action(call, piece) { s, _, _ -> titleIn(s, call)?.let(act) ?: notFound() }
+
+    private suspend fun onSeason(call: RoutingCall, piece: String, act: (JsonObject, Int) -> Reply) = action(call, piece) { s, _, _ ->
+        val t = titleIn(s, call) ?: return@action notFound()
+        val n = call.parameters["n"]?.toIntOrNull()
+        val has = t["seasons"]?.jsonArray?.any { it.jsonObject.getValue("number").jsonPrimitive.int == n } == true
+        if (n == null || !has) notFound() else act(t, n)
+    }
+
+    private fun byIds(s: Source, body: JsonObject): JsonObject? {
+        val asked = (body["ids"] as? JsonObject)?.mapValues { it.value.jsonPrimitive.content }.orEmpty()
+        return s.titles.firstOrNull { t -> asked.any { (k, v) -> t.ids[k] == v } }
+    }
+
+    /** `get` (and `follow`): wants what's asked, and claims only what it didn't want before (spec §6.1). */
+    private fun get(s: Source, body: JsonObject): Reply {
+        val seasons = body["seasons"]?.jsonArray?.map { it.jsonPrimitive.int }.orEmpty()
+        val episode = (body["episode"] as? JsonPrimitive)?.content?.toIntOrNull()
+        // Not kept yet: found in its catalogue, and added, wanting only the seasons asked for.
+        val kept = byIds(s, body)
+        val t = kept ?: run {
+            val asked = (body["ids"] as? JsonObject)?.mapValues { it.value.jsonPrimitive.content }.orEmpty()
+            val c = Data.catalogue(s.kind).firstOrNull { c -> asked.any { (k, v) -> c.ids[k] == v } } ?: return notFound()
+            if (broken(Breakage.GET_WRONG_TITLE)) {
+                return Reply(200, buildJsonObject {
+                    put("title", s.titles.first().id); put("episodes", JsonArray(emptyList()))
+                    putJsonObject("claim") { put("seasons", JsonArray(emptyList())); put("alreadyHere", true); put("alreadyWanted", true) }
+                })
+            }
+            synchronized(lock) {
+                added.getOrPut(s.key) { mutableListOf() } += c
+                c["seasons"]?.jsonArray?.map { it.jsonObject.getValue("number").jsonPrimitive.int }?.filter { it !in seasons }
+                    ?.forEach { unwanted += "${s.key}/${c.id}/$it" }
+            }
+            s.titles.first { it.id == c.id }
+        }
+        val isNew = kept == null
+        val (newly, before) = synchronized(lock) {
+            val wantedBefore = !isNew && "${s.key}/${t.id}" !in unwanted && seasons.all { "${s.key}/${t.id}/$it" !in unwanted }
+            val newly = when {
+                broken(Breakage.GET_CLAIMS_AGAIN) || isNew -> seasons
+                else -> seasons.filter { "${s.key}/${t.id}/$it" in unwanted || "${s.key}/${t.id}" in unwanted }
+            }
+            unwanted -= "${s.key}/${t.id}"
+            seasons.forEach { unwanted -= "${s.key}/${t.id}/$it" }
+            newly to (wantedBefore && !broken(Breakage.GET_CLAIMS_AGAIN))
+        }
+        val episodes = Data.episodes(t).filter { e ->
+            val season = e.getValue("season").jsonPrimitive.int
+            season in seasons && (episode == null || e.getValue("number").jsonPrimitive.int == episode)
+        }.map { it.id }
+        return Reply(200, buildJsonObject {
+            put("title", t.id)
+            put("episodes", JsonArray(episodes.map(::JsonPrimitive)))
+            putJsonObject("claim") {
+                put("seasons", JsonArray(newly.map(::JsonPrimitive)))
+                put("alreadyHere", before && t["hasFile"]?.jsonPrimitive?.content == "true")
+                put("alreadyWanted", before)
+            }
+        })
+    }
+
     private fun ApplicationCall.bearer() = request.header("Authorization")?.removePrefix("Bearer ")?.trim()
 
     /** The source a call names, if its token was paired for it (§5); else the call is refused. */
@@ -485,8 +691,7 @@ class FakeSource(
 
     @Volatile private var closed = false
 
-    /** The Idempotency-Keys of the test events it wrote, by stream. */
-    private val testKeys = mutableSetOf<String>()
+
 
     private val sender = Thread({
         while (!closed) {
@@ -655,6 +860,8 @@ class FakeSource(
         const val DEFAULT_LIMIT = 500
         const val MAX_LIMIT = 1000
         const val EVENTS_PAGE = 100
+        const val MAX_KEY = 64
+        const val TEST_EVENT_TAKES_MS = 50L
         const val SENDER_TICK_MS = 20L
 
         fun time(raw: String?): Instant? = raw?.takeIf { it.endsWith("Z") }?.let { runCatching { Instant.parse(it) }.getOrNull() }
@@ -683,6 +890,13 @@ private object Data {
 
     fun films() = listOf(film(2, "Paper Moonrise", 1998), film(4, "The Ninth Bridge", 2011), film(6, "Glasshouse", 2024))
 
+    /** What `get` can find that isn't kept yet: a film (tmdb 70040) and a show (tvdb 300055), with nothing on disk. */
+    fun catalogue(kind: String): List<JsonObject> = if (kind == "movie") {
+        listOf(JsonObject(film(40, "Borrowed Light", 2019) - "file" - "fileAddedAt" + ("hasFile" to JsonPrimitive(false))))
+    } else {
+        listOf(JsonObject(show(55, "Low Tide", mapOf("tvdb" to "300055", "tmdb" to "90055")) + ("hasFile" to JsonPrimitive(false)) + ("files" to JsonPrimitive(0))))
+    }
+
     private fun show(id: Int, name: String, ids: Map<String, String>) = buildJsonObject {
         put("id", id); put("kind", "show"); put("ids", JsonObject(ids.mapValues { JsonPrimitive(it.value) }))
         put("path", "/data/tv/$name"); put("wanted", true); put("hasFile", true); put("files", 4); put("aired", 6); put("ended", false)
@@ -698,6 +912,7 @@ private object Data {
         put("id", id); put("kind", "movie"); putJsonObject("ids") { put("tmdb", "${70000 + id}"); put("imdb", "tt80000$id") }
         put("path", "/data/movies/$name ($year)"); put("file", "/data/movies/$name ($year)/$name.mkv")
         put("fileAddedAt", "2026-11-03T18:00:00Z"); put("wanted", true); put("hasFile", true)
+        putJsonObject("quality") { put("id", 4); put("name", "HD-1080p") }
         putJsonObject("description") { put("name", name); put("year", year) }
     }
 
@@ -715,7 +930,7 @@ private object Data {
 
     fun files(title: JsonObject): List<JsonObject> =
         if (title.getValue("kind").jsonPrimitive.content == "movie") {
-            listOf(buildJsonObject { put("id", title.id * 10); put("path", title.string("file")!!); put("sizeBytes", 4_000_000_000) })
+            listOfNotNull(title.string("file")?.let { file -> buildJsonObject { put("id", title.id * 10); put("path", file); put("sizeBytes", 4_000_000_000) } })
         } else {
             episodes(title).filter { it["file"] != null }.map { e ->
                 buildJsonObject {

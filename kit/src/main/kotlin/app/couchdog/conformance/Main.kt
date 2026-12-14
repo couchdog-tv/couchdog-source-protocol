@@ -23,6 +23,11 @@ takes its events with a stand-in Couchdog, and unpairs.
                             (default: this machine's address on the way to the connector)
     --listen PORT           the port the stand-in Couchdog listens on (default: --couchdog-address's, or any)
     --couchdog-https        the stand-in Couchdog is reached over HTTPS, with a certificate the connector pins
+    --may-act               act on the titles --act-on names, and nothing else: get, the same get again, search,
+                            a rename preview, the quality it has, a season chosen as it is, then stop (each said)
+    --act-on S:C:ID,...     the titles to act on, ones the source doesn't keep or want yet: a source's key, a
+                            catalogue and its id (films:tmdb:603)
+    --may-delete            with --may-act, also delete those titles at the end
     --events-wait TIME      how long to wait for the connector's first events (5m, 90s; default 0: events
                             are checked when something happens in the connector during the run)
     --sample N              titles of each source read one by one (default 5)
@@ -39,11 +44,13 @@ takes its events with a stand-in Couchdog, and unpairs.
 
 fun main(args: Array<String>) {
     if (args.firstOrNull() == "fake-source") return fakeSource(args.drop(1))
-    val flags = parse(args.toList(), switches = setOf("ci", "help", "couchdog-https"), values = setOf("address", "code", "check", "roots", "space", "couchdog-address", "sample", "json", "listen", "events-wait"))
+    val flags = parse(args.toList(), switches = setOf("ci", "help", "couchdog-https", "may-act", "may-delete"), values = setOf("address", "code", "check", "roots", "space", "couchdog-address", "sample", "json", "listen", "events-wait", "act-on"))
     val sample = flags?.get("sample")?.let { it.toIntOrNull()?.takeIf { n -> n >= 1 } ?: -1 } ?: 5
+    val actOn = flags?.get("act-on")?.split(',')?.map(ActOn::parse).orEmpty()
     val listen = flags?.get("listen")?.let { it.toIntOrNull()?.takeIf { n -> n in 1..65535 } ?: -1 } ?: 0
     val eventsWait = flags?.get("events-wait")?.let { Duration.parseOrNull(it) ?: it.toLongOrNull()?.seconds }?.takeIf { !it.isNegative() }
     if (flags == null || "help" in flags || flags["address"] == null || flags["code"] == null || sample < 1 || listen < 0 ||
+        actOn.any { it == null } || (actOn.isNotEmpty() && "may-act" !in flags) || ("may-delete" in flags && "may-act" !in flags) ||
         (flags["events-wait"] != null && eventsWait == null) ||
         flags["space"]?.let { it !in setOf("library", "media_server") } == true
     ) {
@@ -68,6 +75,9 @@ fun main(args: Array<String>) {
         roots = flags["roots"]?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() } ?: listOf("/"),
         couchdogAddress = flags["couchdog-address"],
         listen = listen,
+        mayAct = "may-act" in flags,
+        actOn = actOn.filterNotNull(),
+        mayDelete = "may-delete" in flags,
         couchdogHttps = "couchdog-https" in flags,
         eventsWait = eventsWait ?: Duration.ZERO,
         sample = sample,

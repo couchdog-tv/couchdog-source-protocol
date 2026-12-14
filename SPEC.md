@@ -158,7 +158,9 @@ Under `/couchdog/v1/sources/{sourceId}/`. Schemas: `calls.json` (named below by 
   `episode`, `seasons` is exactly one season and only that episode is asked for. `shown` is how Couchdog showed the
   episode, for a source that wants it. The answer: the source's `title` id; the `episodes` it now wants (ids; empty for
   a film); and `claim`, what this request added: `seasons` newly wanted, `alreadyHere` (everything asked for was
-  already on disk) and `alreadyWanted` (it was already being got). `said` is optional words for the person.
+  already on disk) and `alreadyWanted` (it was already being got). `said` is optional words for the person. Asked
+  again for what it already wants, it claims nothing new: `seasons` empty, and `alreadyWanted` or `alreadyHere`.
+- **`stop`** stops getting the title (with `season`, that season): it's no longer `wanted`, and what's on disk stays.
 - **A source never learns who asked**: no person's name or id is ever sent.
 
 ### 6.2 Pieces (only when listed)
@@ -192,12 +194,21 @@ Couchdog's to say, so no source sends `ready`. States: `searching`, `queued`, `d
 
 Every `POST` and `DELETE` above is an **action**, except `POST downloads/status`, `downloads/progress` and
 `downloads/describe`, which are reads sent as `POST` for their bodies: they change nothing, need no key, may be retried
-and get a read's timeout. An action carries an `Idempotency-Key` header (at most 64 characters), new for each thing a
-person did. Without one, the answer is `bad_request`.
+and get a read's timeout. An action carries an `Idempotency-Key` header (at most 64 characters), new for each call
+Couchdog makes for something a person did: one key per call, never the same key on two calls, even when one thing a
+person did takes several. The key is checked after the token and before anything else: without one, or with a longer
+one, the answer is `bad_request`.
 - A key is the source's, within its pairing, and kept at least 24 hours.
-- The same key again, with the same body, gets the first answer again and does nothing more. With another body:
-  `idempotency_conflict`. While the first is still running: `in_progress`, and Couchdog asks again later with the
-  same key.
+- The same key again, on the same call (method and path) with the same body (compared as JSON values, so its fields'
+  order and spacing don't count), gets the first answer again and does nothing more. On another call, or with another
+  body: `idempotency_conflict`. While the first is still running: `in_progress`, and Couchdog asks again later with
+  the same key.
+- **`not_found`**, and nothing done:
+  - an action on something the source must already have (a title by its own id, a season, an episode, a file, a queue
+    item) when it doesn't;
+  - `get` and `follow` only when no catalogue it looks in knows any of the `ids` (getting a title it doesn't have yet
+    is what they're for);
+  - `stop` when it doesn't keep the title.
 - **Couchdog never retries an action by itself.** One that times out, or ends without an answer, is reported to the
   person as not known to have happened. Reads may be retried.
 
