@@ -231,6 +231,15 @@ internal class Reads(
                 expect(!at.isBefore(since) && at.isBefore(until)) { "an import at $at, outside $since to $until" }
             }
         }
+        report.check(id("imports.since"), "§6.1", "GET imports?since= is inclusive: an import at exactly since is in it") {
+            val all = validObject(get("imports", "since" to since.toString()), "calls.json#/\$defs/Imports").objects("imports")
+            val one = all.firstOrNull() ?: skip("it has no imports since $since to read again")
+            val at = one.string("at")!!
+            val again = validObject(get("imports", "since" to at), "calls.json#/\$defs/Imports").objects("imports")
+            expect(again.any { it.int("title") == one.int("title") && it.int("season") == one.int("season") && it.int("number") == one.int("number") && it.string("at") == at }) {
+                "an import of title ${one.int("title")} at $at isn't in GET imports?since=$at"
+            }
+        }
         report.check(id("imports.bad-time"), "§6.6", "GET imports?since=yesterday (not a time) is bad_request") {
             refused(get("imports", "since" to "yesterday"), "bad_request")
         }
