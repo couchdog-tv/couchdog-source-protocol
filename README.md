@@ -13,6 +13,8 @@ This repository holds:
   checks that every example is valid and every invalid one is refused, formats included (CI runs it on every pull
   request: `pip install "jsonschema[format-nongpl]>=4.18"`, then `python3 scripts/check.py`).
 - `kit/`: the **conformance kit**, which checks a connector against the spec as Couchdog meets it (below).
+- `launcher/`: a launcher a connector can copy to update itself as `SPEC.md` §9 asks, going back from a version that
+  doesn't start well, and how to use it (`launcher/README.md`).
 
 It's MIT licensed, so a source can be under any licence, closed ones included.
 
@@ -22,9 +24,9 @@ The design and why it's shaped this way: `docs/sources.md`, section 5, in Couchd
 
 One command checks a running connector: it pairs with it as Couchdog does (the handshake, the code, the certificate
 over HTTPS), checks every core read of each source and the reads of every piece it lists (their shapes against
-`schemas/`, paging, `ids`, paths, the error table, timeouts), its events, its actions, its tokens, and unpairs. Each
-check names the section of `SPEC.md` it checks; the run ends with what passed and failed, and what the kit doesn't
-check yet.
+`schemas/`, paging, `ids`, paths, the error table, timeouts), its events, its actions, its own updates, its tokens,
+and unpairs. Each check names the section of `SPEC.md` it checks; the run ends with what passed and failed, and what
+the kit doesn't check yet.
 
 A **stream source** (`gives: stream`, revision 2) pairs with no folders, lists none of the library's pieces and is
 never asked for files: the kit checks that `get`, `stop`, `disk`, `imports` and `titles/{id}/files` answer
@@ -59,6 +61,19 @@ java -jar kit/build/libs/couchdog-conformance.jar --address http://localhost:878
   saying each as it does it. If `get` answers with another
   title than the one named, the run stops there. The title ends stopped, and with `--may-delete` deleted: only what
   the run got is undone.
+- **Its own updates** (§9, revision 4) are checked as its handshake's `update` says: with none, the kit notes that
+  it says nothing about them and checks nothing of §9. With `reports` or `updates_itself`, `GET /couchdog/v1/update`
+  must refuse a call without a token and answer the pairing's token with an `Update` that holds together (`behind`
+  only with a `latest`, and as `code` and `latestCode` say; a download's `done` at most its `total`); its `revision`
+  must be 4 or later. By default the kit never asks it to update. `--may-update` lets it `POST`
+  `/couchdog/v1/update` to a connector that `updates_itself`, **which restarts the connector**: the answer must come
+  within 30 s, `202` or `409` (any other `2xx` fails: only `202` is switching), and a `409` while it's behind has a
+  `download`, a `blocked` or a `problem`. While it gets its update, or can't read its releases just now, the kit asks
+  again every few seconds (its `done` may go back), and once it's `ready` it asks to switch again; nothing may
+  restart meanwhile. Still not switching after `--update-wait` (15 minutes by default) is a skip, not a failure.
+  After a `202` it must come back within 10 minutes, the same instance, newer or on the version before with a
+  `problem`; the kit says which. A `409` with nothing to get (up to date, `blocked`, a `problem`) is reported, not
+  failed.
 - **Where the connector reaches the kit**: by default this machine's address on the way to the connector, on any free
   port. A connector in a container on the same machine needs `--couchdog-address http://host.docker.internal:8797`
   (the kit listens on that port; `--listen` for another). `--couchdog-https` serves it over HTTPS with a certificate

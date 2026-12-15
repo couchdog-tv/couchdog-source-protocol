@@ -19,6 +19,7 @@ import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.X509TrustManager
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
 /** How long the kit waits, as Couchdog does (§6.5). Tests wait less. */
@@ -28,6 +29,12 @@ data class Timeouts(
     val action: Duration = 120.seconds,
     /** How long a connector may take to send its events again after a failed delivery (spec §7: within a minute). */
     val retry: Duration = 70.seconds,
+    /** How long `POST /couchdog/v1/update` may take to answer (§6.5, §9: it never waits for a download). */
+    val update: Duration = 30.seconds,
+    /** How long a connector that answered `202` has to come back (§9: within 10 minutes). */
+    val back: Duration = 10.minutes,
+    /** How often the kit asks again while a connector gets its update, or while it's away restarting (§9). */
+    val poll: Duration = 5.seconds,
 )
 
 /** No answer: it timed out, or nothing answered. A check that meets one fails with its words. */
@@ -114,6 +121,9 @@ class Wire(val base: String, pinned: String?) {
             throw Unanswered("$method $shown: nothing answered (${e.message})")
         }
     }
+
+    /** Drops the connections kept open: after the connector restarted (§9), none of them leads anywhere. */
+    fun forget() = client.connectionPool.evictAll()
 
     /** The connector's own origin, as the kit calls it (§6.7): its scheme, host and port. */
     private val own: URI = URI(base)

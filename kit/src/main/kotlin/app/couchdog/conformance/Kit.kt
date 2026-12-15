@@ -14,6 +14,7 @@ import java.net.InetAddress
 import java.net.URI
 import java.util.UUID
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.minutes
 
 /** What a run is told: the connector's [address] and the [code] it shows, and how to pair with it. */
 data class Options(
@@ -41,6 +42,10 @@ data class Options(
     val mayAct: Boolean = false,
     val actOn: List<ActOn> = emptyList(),
     val mayDelete: Boolean = false,
+    /** Whether the run may ask a connector that updates itself to update (§9): a `202` restarts it. */
+    val mayUpdate: Boolean = false,
+    /** How long to keep asking, with [mayUpdate], while it gets its update. */
+    val updateWait: Duration = 15.minutes,
     /** How many of each source's titles are read one by one. */
     val sample: Int = 5,
     val timeouts: Timeouts = Timeouts(),
@@ -90,6 +95,8 @@ class Kit(private val options: Options, private val report: Report) {
             for (source in paired) Reads(wire, token!!, source, options, report, revision).run()
             Events(wire, token!!, paired, standIn, couchdog!!.address, options, report).run()
             Actions(wire, token!!, paired, options, report, revision).run()
+            // Last before its tokens: with --may-update, the connector restarts.
+            Updates(wire, token!!, handshake.string("update"), handshake.string("instance")!!, options, report, revision).run()
             tokens(paired.first())
             unpair(paired.first())
         } catch (e: CannotRun) {
@@ -154,6 +161,11 @@ class Kit(private val options: Options, private val report: Report) {
                 expect(library.isEmpty()) { "${s.string("key")} gives a stream, and lists $library: a stream source lists only reads_ahead and finds_titles (§6.7)" }
             }
             expect(majors.second >= 2) { "it's written to revision ${majors.second}, and gives: stream comes in revision 2: a sender sends only what its revision defines (§1, §3)" }
+        }
+        handshake.string("update")?.let { update ->
+            report.check("handshake.update", "§3, §9", "It says what it does about its own updates ($update), and it's written to revision 4 or later") {
+                expect(majors.second >= 4) { "it's written to revision ${majors.second}, and update comes in revision 4: a sender sends only what its revision defines (§1, §3)" }
+            }
         }
         report.check("handshake.stable", "§2", "Asked again, it's the same instance with the same sources") {
             val again = validObject(wire.call("GET", "/couchdog/source", timeouts.read), "handshake.json")
@@ -337,7 +349,7 @@ class Kit(private val options: Options, private val report: Report) {
 
     companion object {
         /** The revision of the spec this kit checks (§3). */
-        const val REVISION = 3
+        const val REVISION = 4
 
         fun sourceIdOf(key: String) = "kit-$key"
 
@@ -366,6 +378,7 @@ class Kit(private val options: Options, private val report: Report) {
             "the play calls of a source that doesn't give a stream (Couchdog never sends them) (§6.7)",
             "a pairing naming only some of its sources, answered for those alone (the kit names them all, and checks it's answered for exactly those) (§5)",
             "adopting a stream source's id from the same Couchdog instance (§5)",
+            "a connector's update: tries again after a network failure at most an hour apart, a download that isn't what its release says as a problem, the update it switches to being the one it said was ready and still its newest, a new version that doesn't start well gone back from and not tried again, and a blocked connector never asked (§9); POST /couchdog/v1/update only with --may-update",
         )
     }
 }

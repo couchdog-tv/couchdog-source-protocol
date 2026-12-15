@@ -3,6 +3,7 @@ package app.couchdog.conformance
 import app.couchdog.conformance.fake.Breakage
 import app.couchdog.conformance.fake.CANNOT_RUN
 import app.couchdog.conformance.fake.FakeSource
+import org.junit.jupiter.api.Timeout
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.EnumSource
 import kotlin.test.Test
@@ -15,7 +16,10 @@ import kotlin.time.Duration.Companion.seconds
 
 /** The kit passes a connector that keeps to the spec, and fails one broken in each way it checks. */
 class KitTest {
-    private val quick = Timeouts(health = 700.milliseconds, read = 5.seconds, action = 5.seconds, retry = 2.seconds)
+    private val quick = Timeouts(
+        health = 700.milliseconds, read = 5.seconds, action = 5.seconds, retry = 2.seconds,
+        update = 1500.milliseconds, back = 4.seconds, poll = 50.milliseconds,
+    )
 
     /** A fake that sends its events again quickly, and is slow (when broken so) past what the kit waits for. */
     private fun fake(
@@ -28,11 +32,19 @@ class KitTest {
         playHeaders: Map<String, String> = emptyMap(),
         showsPlayable: Boolean = true,
         needsSetup: Boolean = false,
+        update: String? = "updates_itself",
+        behind: Boolean = true,
+        downloadStartsAgain: Boolean = false,
+        cannotReadReleases: Boolean = false,
     ) = FakeSource(
         breakages, slow = 3.seconds, streams = streams, library = library, revision = revision,
         retry = 50.milliseconds, pruned = pruned, eventsAge = eventsAge, playHeaders = playHeaders, showsPlayable = showsPlayable,
-        needsSetup = needsSetup,
+        needsSetup = needsSetup, update = update, behind = behind, updateTakes = 300.milliseconds, restartTakes = 200.milliseconds,
+        downloadStartsAgain = downloadStartsAgain, cannotReadReleases = cannotReadReleases,
     )
+
+    /** A run that may ask the connector to update itself (§9). */
+    private val updating: (Options) -> Options = { it.copy(mayUpdate = true) }
 
     /** A run that acts on nothing: a fake of stream sources alone has no titles to get. */
     private val noActing: (Options) -> Options = { it.copy(mayAct = false, mayDelete = false, actOn = emptyList()) }
@@ -84,7 +96,8 @@ class KitTest {
             "films.events.after-taken", "events.strays", "shows.events.imports-match", "shows.actions.key-missing", "films.actions.key-too-long",
             "shows.actions.unsupported", "films.actions.unsupported-first", "shows.actions.forbidden-first", "films.actions.not-found", "shows.idempotency.repeat", "films.idempotency.conflict",
             "shows.idempotency.concurrent", "films.act.get", "films.act.get.claim", "shows.act.get.claim", "films.act.get.repeat", "shows.act.get.again", "shows.act.search",
-            "shows.act.rename", "shows.act.choose", "shows.act.get.all", "shows.act.get.future", "shows.actions.future", "films.actions.future", "films.act.quality", "shows.act.stop", "films.act.stop", "films.act.delete")) {
+            "shows.act.rename", "shows.act.choose", "shows.act.get.all", "shows.act.get.future", "shows.actions.future", "films.actions.future", "films.act.quality", "shows.act.stop", "films.act.stop", "films.act.delete",
+            "handshake.update", "update.no-token", "update.get", "update.consistent")) {
             assertEquals(listOf(Outcome.PASS), report.outcome(id), id)
         }
     }
@@ -255,11 +268,89 @@ class KitTest {
         assertEquals(0, report.failed, report.results.filter { it.outcome == Outcome.FAIL }.toString())
     }
 
+    @Test
+    fun `without --may-update, it never asks the connector to update`() {
+        val fake = fake()
+        val report = run(fake)
+        assertEquals(0, report.failed, report.results.filter { it.outcome == Outcome.FAIL }.toString())
+        assertFalse(fake.updateAsked, "the kit asked it to update")
+        assertEquals("1.4.0", fake.version)
+        assertTrue(report.results.none { it.id in setOf("update.post", "update.download", "update.back", "update.after") })
+    }
+
+    @Test
+    fun `with --may-update, it gets its update, switches, and comes back newer`() {
+        val fake = fake()
+        val report = run(fake, options = updating)
+        assertEquals(0, report.failed, report.results.filter { it.outcome == Outcome.FAIL }.toString())
+        for (id in listOf("update.get", "update.post", "update.download", "update.back", "update.after", "auth.no-token", "pairing.unpair")) {
+            assertEquals(listOf(Outcome.PASS), report.outcome(id), id)
+        }
+        assertEquals("1.5.0", fake.version)
+    }
+
+    @Test
+    fun `over HTTPS, it comes back from its update with the certificate it was paired with`() {
+        val fake = fake()
+        val report = run(fake, https = true, options = updating)
+        assertEquals(0, report.failed, report.results.filter { it.outcome == Outcome.FAIL }.toString())
+        assertEquals(listOf(Outcome.PASS), report.outcome("update.after"))
+        assertEquals(listOf(Outcome.PASS), report.outcome("pairing.unpair"))
+    }
+
+    @Test
+    fun `a download that starts again, its done going back, is no failure`() {
+        val fake = fake(downloadStartsAgain = true)
+        val report = run(fake, options = updating)
+        assertEquals(0, report.failed, report.results.filter { it.outcome == Outcome.FAIL }.toString())
+        assertEquals(listOf(Outcome.PASS), report.outcome("update.download"))
+        assertEquals("1.5.0", fake.version)
+    }
+
+    @Test
+    @Timeout(30)
+    fun `a connector that can't read its releases is asked until --update-wait, then skipped, never switched`() {
+        val fake = fake(cannotReadReleases = true)
+        val report = run(fake, options = { it.copy(mayUpdate = true, updateWait = 1.seconds) })
+        assertEquals(0, report.failed, report.results.filter { it.outcome == Outcome.FAIL }.toString())
+        assertEquals(listOf(Outcome.SKIP), report.outcome("update.download"))
+        assertTrue(report.results.none { it.id == "update.back" })
+        assertEquals("1.4.0", fake.version)
+    }
+
+    @Test
+    fun `a connector that's up to date has nothing to do, and that's no failure`() {
+        val fake = fake(behind = false)
+        val report = run(fake, options = updating)
+        assertEquals(0, report.failed, report.results.filter { it.outcome == Outcome.FAIL }.toString())
+        assertEquals(listOf(Outcome.PASS), report.outcome("update.post"))
+        assertTrue(report.results.none { it.id == "update.download" || it.id == "update.back" })
+    }
+
+    @Test
+    fun `a connector that says nothing of its updates, or only reports them, is never asked to update`() {
+        val silent = fake(update = null)
+        val report = run(silent, options = updating)
+        assertEquals(0, report.failed, report.results.filter { it.outcome == Outcome.FAIL }.toString())
+        assertTrue(report.results.none { it.id.startsWith("update.") || it.id == "handshake.update" })
+
+        val reports = fake(update = "reports")
+        val reported = run(reports, options = updating)
+        assertEquals(0, reported.failed, reported.results.filter { it.outcome == Outcome.FAIL }.toString())
+        assertEquals(listOf(Outcome.PASS), reported.outcome("update.get"))
+        assertFalse(reports.updateAsked, "a connector that only reports was asked to update")
+    }
+
     @ParameterizedTest
     @EnumSource(Breakage::class)
     fun `a broken connector fails the check for what's broken`(breakage: Breakage) {
         val fake = if (breakage.streams) fake(setOf(breakage), streams = true, library = false) else fake(setOf(breakage))
-        val report = run(fake, options = if (breakage.streams) noActing else { it -> it }, keepsPairings = breakage == Breakage.UNPAIR_KEEPS_TOKEN)
+        val options = when {
+            breakage.streams -> noActing
+            breakage.updates -> updating
+            else -> { it -> it }
+        }
+        val report = run(fake, options = options, keepsPairings = breakage == Breakage.UNPAIR_KEEPS_TOKEN || breakage == Breakage.UPDATE_NEVER_BACK)
         if (breakage.fails == CANNOT_RUN) {
             assertTrue(report.cannotRun != null, "${breakage.flag} should stop the run, exit 2")
             if (breakage == Breakage.GET_WRONG_TITLE) {

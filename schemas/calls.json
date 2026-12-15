@@ -786,6 +786,70 @@
         "form",
         "version"
       ]
+    },
+    "Update": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "code": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "latest": {
+          "type": "string",
+          "minLength": 1
+        },
+        "latestCode": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "behind": {
+          "type": "boolean"
+        },
+        "download": {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "waiting",
+                "downloading",
+                "ready"
+              ]
+            },
+            "done": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "total": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "retryAt": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?Z$"
+            }
+          },
+          "required": [
+            "state"
+          ]
+        },
+        "problem": {
+          "type": "string",
+          "minLength": 1
+        },
+        "blocked": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "version"
+      ]
     }
   }
 }

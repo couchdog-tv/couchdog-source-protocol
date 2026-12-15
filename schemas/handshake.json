@@ -70,6 +70,13 @@
         ]
       },
       "minItems": 1
+    },
+    "update": {
+      "type": "string",
+      "enum": [
+        "reports",
+        "updates_itself"
+      ]
     }
   },
   "required": [

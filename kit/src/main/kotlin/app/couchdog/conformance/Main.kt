@@ -5,6 +5,7 @@ import app.couchdog.conformance.fake.FakeSource
 import java.io.File
 import kotlin.system.exitProcess
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
 private val USAGE = """Couchdog source protocol conformance kit, version 1, revision ${Kit.REVISION}
@@ -28,6 +29,9 @@ takes its events with a stand-in Couchdog, and unpairs.
     --act-on S:C:ID,...     the titles to act on, ones the source doesn't keep or want yet: a source's key, a
                             catalogue and its id (films:tmdb:603)
     --may-delete            with --may-act, also delete those titles at the end
+    --may-update            ask a connector that updates itself to update: it gets its update, and once it's
+                            ready, switches to it and restarts; the kit waits for it to come back
+    --update-wait TIME      with --may-update, how long to keep asking while it gets its update (default 15m)
     --events-wait TIME      how long to wait for the connector's first events (5m, 90s; default 0: events
                             are checked when something happens in the connector during the run)
     --sample N              titles of each source read one by one (default 5)
@@ -45,14 +49,16 @@ takes its events with a stand-in Couchdog, and unpairs.
 
 fun main(args: Array<String>) {
     if (args.firstOrNull() == "fake-source") return fakeSource(args.drop(1))
-    val flags = parse(args.toList(), switches = setOf("ci", "help", "couchdog-https", "may-act", "may-delete"), values = setOf("address", "code", "check", "roots", "space", "couchdog-address", "sample", "json", "listen", "events-wait", "act-on"))
+    val flags = parse(args.toList(), switches = setOf("ci", "help", "couchdog-https", "may-act", "may-delete", "may-update"), values = setOf("address", "code", "check", "roots", "space", "couchdog-address", "sample", "json", "listen", "events-wait", "act-on", "update-wait"))
     val sample = flags?.get("sample")?.let { it.toIntOrNull()?.takeIf { n -> n >= 1 } ?: -1 } ?: 5
     val actOn = flags?.get("act-on")?.split(',')?.map(ActOn::parse).orEmpty()
     val listen = flags?.get("listen")?.let { it.toIntOrNull()?.takeIf { n -> n in 1..65535 } ?: -1 } ?: 0
     val eventsWait = flags?.get("events-wait")?.let { Duration.parseOrNull(it) ?: it.toLongOrNull()?.seconds }?.takeIf { !it.isNegative() }
+    val updateWait = flags?.get("update-wait")?.let { Duration.parseOrNull(it) ?: it.toLongOrNull()?.seconds }?.takeIf { it.isPositive() }
     if (flags == null || "help" in flags || flags["address"] == null || flags["code"] == null || sample < 1 || listen < 0 ||
         actOn.any { it == null } || (actOn.isNotEmpty() && "may-act" !in flags) || ("may-delete" in flags && "may-act" !in flags) ||
         (flags["events-wait"] != null && eventsWait == null) ||
+        (flags["update-wait"] != null && (updateWait == null || "may-update" !in flags)) ||
         flags["space"]?.let { it !in setOf("library", "media_server") } == true
     ) {
         System.err.println(usage())
@@ -79,6 +85,8 @@ fun main(args: Array<String>) {
         mayAct = "may-act" in flags,
         actOn = actOn.filterNotNull(),
         mayDelete = "may-delete" in flags,
+        mayUpdate = "may-update" in flags,
+        updateWait = updateWait ?: 15.minutes,
         couchdogHttps = "couchdog-https" in flags,
         eventsWait = eventsWait ?: Duration.ZERO,
         sample = sample,
