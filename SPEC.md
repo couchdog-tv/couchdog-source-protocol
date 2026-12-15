@@ -243,11 +243,14 @@ Every `POST` and `DELETE` above is an **action**, except `POST downloads/status`
 `downloads/describe`, which are reads sent as `POST` for their bodies: they change nothing, need no key, may be retried
 and get a read's timeout. An action carries an `Idempotency-Key` header (at most 64 characters), new for each call
 Couchdog makes for something a person did: one key per call, never the same key on two calls, even when one thing a
-person did takes several. A source checks an action in this order: the token; then the key, whose absence or
-excess length (more than 64 characters) is `bad_request`; then whether it has the call at all (`unsupported`, §6.2,
-§6.7); then the key's earlier use (below); then the rest. So a stream source's `get` without a key is `bad_request`,
-and with a key `unsupported`.
-- A key is the source's, within its pairing, and kept at least 24 hours.
+person did takes several. A source checks an action in this order: the token (`unauthorized`, or `forbidden` for a
+`SourceId` the token wasn't paired for, §5); then the key, whose absence or excess length (more than 64 characters) is
+`bad_request`; then whether it has the call at all (`unsupported`, §6.2, §6.7); then the key's earlier use (below);
+then the rest. So a stream source's `get` without a key is `bad_request`, and with a key `unsupported`; and nothing
+answered before the key's earlier use is looked up (`unauthorized`, `forbidden`, `bad_request`, `unsupported`) is
+kept under the key.
+- A key is the source's, within its pairing, and kept at least 24 hours. A `not_ready` answer is never kept under its
+  key: it's passing, so the same key sent again once the source is ready runs the call.
 - The same key again, on the same call (method and path) with the same body (compared as JSON values, so its fields'
   order and spacing don't count), gets the first answer again and does nothing more. On another call, or with another
   body: `idempotency_conflict`. While the first is still running: `in_progress`, and Couchdog asks again later with

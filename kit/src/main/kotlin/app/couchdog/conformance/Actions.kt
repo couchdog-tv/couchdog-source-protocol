@@ -77,6 +77,27 @@ internal class Actions(
                 }
             }
         }
+        report.check("${source.key}.actions.forbidden-first", "§6.4, §5", "An action for a source the token wasn't paired for is forbidden, before its key, and nothing is kept under the key") {
+            val elsewhere = "/couchdog/v1/sources/couchdog-kit-unpaired/"
+            val call = CORE_ACTIONS.first()
+            each { refused(wire.call(call.method, elsewhere + call.path, timeouts.action, token = token, body = call.body), "forbidden") }
+            val key = newKey()
+            each { refused(wire.call(call.method, elsewhere + call.path, timeouts.action, token = token, body = call.body, headers = mapOf("Idempotency-Key" to key)), "forbidden") }
+            // The same key on its own source's call: nothing was kept, so no conflict.
+            each {
+                val again = send(source, Call(call.method, call.path, JsonObject(call.body!! + ("kitOther" to JsonPrimitive(true)))), key)
+                expect((again.json as? JsonObject)?.string("error") != "idempotency_conflict") { "after a forbidden answer, the same key on its own source is idempotency_conflict: the forbidden one was kept" }
+            }
+        }
+        report.check("${source.key}.actions.unsupported-first", "§6.4", "Unsupported comes before the key's earlier use: the same key with another body is still unsupported") {
+            // §6.4's order: the call is refused as unsupported before any key is looked up, so none is kept for it.
+            val call = (unlisted.values.flatten() + if (source.givesStream) CORE_ACTIONS else emptyList()).firstOrNull { it.body != null }
+                ?: skip("it lists every piece with actions, and has get and stop")
+            val key = newKey()
+            each { refused(send(source, call, key), "unsupported") }
+            val other = Call(call.method, call.path, JsonObject(call.body!! + ("kitOther" to JsonPrimitive(true))))
+            each { refused(send(source, other, key), "unsupported") }
+        }
         if (revision >= 2 && !source.givesStream) {
             val follows = "follows_future" in source.pieces
             report.check(
