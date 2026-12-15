@@ -178,7 +178,8 @@ enum class Breakage(
     UPDATE_INVALID("update-invalid", "update.get", "its Update has no version"),
     UPDATE_BEHIND_WITHOUT_LATEST("update-behind-without-latest", "update.consistent", "its Update says behind, with no latest"),
     UPDATE_SLOW_POST("update-slow-post", "update.post", "POST /couchdog/v1/update takes longer than 30 s", updates = true),
-    UPDATE_DONE_BACKWARDS("update-done-backwards", "update.download", "its download's done goes backwards", updates = true),
+    UPDATE_409_BEHIND_NOTHING("update-409-behind-nothing", "update.post", "asked to update while behind, it answers 409 with no download, blocked or problem", updates = true),
+    UPDATE_POST_200("update-post-200", "update.post", "asked to update, it answers 200", updates = true),
     UPDATE_RESTARTS_ON_409("update-restarts-on-409", "update.download", "having answered 409, it restarts into its update as soon as it has it", updates = true),
     UPDATE_NEVER_BACK("update-never-back", "update.back", "it answers 202, restarts, and never comes back", updates = true),
 }
@@ -219,6 +220,13 @@ class FakeSource(
     /** How long getting its update takes, once asked, and how long it's away restarting into it. */
     private val updateTakes: Duration = 10.seconds,
     private val restartTakes: Duration = 3.seconds,
+    /** Its download starts again halfway, its done going back: allowed (§9). Not a breakage. */
+    private val downloadStartsAgain: Boolean = false,
+    /**
+     * Once it has its update, it can't read its releases: asked to switch, it answers `409` with its download
+     * `waiting` and a `retryAt`, for good (§9). Not a breakage: the kit asks until `--update-wait`, then skips.
+     */
+    private val cannotReadReleases: Boolean = false,
 ) {
     private fun broken(b: Breakage) = b in breakages
 
@@ -743,7 +751,8 @@ class FakeSource(
         val done = (UPDATE_BYTES * part).toLong()
         buildJsonObject {
             put("state", "downloading")
-            put("done", if (broken(Breakage.UPDATE_DONE_BACKWARDS)) UPDATE_BYTES - done else done)
+            // Starting again halfway: done back to 0, then over the whole download again in the time that's left.
+            put("done", if (downloadStartsAgain) (UPDATE_BYTES * (if (part < 0.5) part else 2 * part - 1)).toLong() else done)
             put("total", UPDATE_BYTES)
         }
     }
@@ -766,9 +775,10 @@ class FakeSource(
         if (update != "updates_itself") return call.error(501, "unsupported", "It can't be asked to update")
         updateAsked = true
         if (broken(Breakage.UPDATE_SLOW_POST)) delay(slow)
+        if (broken(Breakage.UPDATE_POST_200)) return call.json(updateNow())
         val switching = synchronized(lock) {
             when {
-                running == NEWER -> false
+                running == NEWER || broken(Breakage.UPDATE_409_BEHIND_NOTHING) -> false
                 downloadFrom == null -> {
                     downloadFrom = kotlin.time.TimeSource.Monotonic.markNow()
                     if (broken(Breakage.UPDATE_RESTARTS_ON_409)) restart(NEWER, after = updateTakes)
@@ -776,6 +786,11 @@ class FakeSource(
                 }
                 else -> downloadNow()?.string("state") == "ready"
             }
+        }
+        if (switching && cannotReadReleases) {
+            // It can't tell whether what it holds is still the newest: not switching, and it'll read the list again.
+            val waiting = JsonObject(updateNow() + ("download" to buildJsonObject { put("state", "waiting"); put("retryAt", Instant.now().plusSeconds(60).truncatedTo(ChronoUnit.SECONDS).toString()) }))
+            return call.respondText(waiting.toString(), contentType(), HttpStatusCode.Conflict)
         }
         call.respondText(updateNow().toString(), contentType(), if (switching) HttpStatusCode.Accepted else HttpStatusCode.Conflict)
         // Once its answer is out.

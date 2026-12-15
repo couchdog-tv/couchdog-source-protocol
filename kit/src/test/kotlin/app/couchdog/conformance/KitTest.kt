@@ -3,6 +3,7 @@ package app.couchdog.conformance
 import app.couchdog.conformance.fake.Breakage
 import app.couchdog.conformance.fake.CANNOT_RUN
 import app.couchdog.conformance.fake.FakeSource
+import org.junit.jupiter.api.Timeout
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.EnumSource
 import kotlin.test.Test
@@ -33,10 +34,13 @@ class KitTest {
         needsSetup: Boolean = false,
         update: String? = "updates_itself",
         behind: Boolean = true,
+        downloadStartsAgain: Boolean = false,
+        cannotReadReleases: Boolean = false,
     ) = FakeSource(
         breakages, slow = 3.seconds, streams = streams, library = library, revision = revision,
         retry = 50.milliseconds, pruned = pruned, eventsAge = eventsAge, playHeaders = playHeaders, showsPlayable = showsPlayable,
         needsSetup = needsSetup, update = update, behind = behind, updateTakes = 300.milliseconds, restartTakes = 200.milliseconds,
+        downloadStartsAgain = downloadStartsAgain, cannotReadReleases = cannotReadReleases,
     )
 
     /** A run that may ask the connector to update itself (§9). */
@@ -292,6 +296,26 @@ class KitTest {
         assertEquals(0, report.failed, report.results.filter { it.outcome == Outcome.FAIL }.toString())
         assertEquals(listOf(Outcome.PASS), report.outcome("update.after"))
         assertEquals(listOf(Outcome.PASS), report.outcome("pairing.unpair"))
+    }
+
+    @Test
+    fun `a download that starts again, its done going back, is no failure`() {
+        val fake = fake(downloadStartsAgain = true)
+        val report = run(fake, options = updating)
+        assertEquals(0, report.failed, report.results.filter { it.outcome == Outcome.FAIL }.toString())
+        assertEquals(listOf(Outcome.PASS), report.outcome("update.download"))
+        assertEquals("1.5.0", fake.version)
+    }
+
+    @Test
+    @Timeout(30)
+    fun `a connector that can't read its releases is asked until --update-wait, then skipped, never switched`() {
+        val fake = fake(cannotReadReleases = true)
+        val report = run(fake, options = { it.copy(mayUpdate = true, updateWait = 1.seconds) })
+        assertEquals(0, report.failed, report.results.filter { it.outcome == Outcome.FAIL }.toString())
+        assertEquals(listOf(Outcome.SKIP), report.outcome("update.download"))
+        assertTrue(report.results.none { it.id == "update.back" })
+        assertEquals("1.4.0", fake.version)
     }
 
     @Test

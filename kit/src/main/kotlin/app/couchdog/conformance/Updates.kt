@@ -60,7 +60,7 @@ internal class Updates(
             post()
         } ?: return
         val last = if (posted.status == 409 && posted.update.obj("download") != null) {
-            report.check("update.download", "§9", "Getting its update, asked again every few seconds: its download only goes forward and nothing restarts; once ready, asked again, it switches or keeps getting") {
+            report.check("update.download", "§9", "Getting its update, asked again every few seconds, it restarts nothing; once ready, asked again, it switches or keeps getting") {
                 getting(before, posted, until)
             } ?: return awaitBack()
         } else {
@@ -95,35 +95,27 @@ internal class Updates(
     }
 
     /**
-     * Asks again every [Timeouts.poll] from [start] (a `409` with a `download`) until the update is ready, then
-     * `POST`s again; until a `202`, an answer with nothing to get, or [until]. Its `done` never goes back while
-     * `downloading`, and it keeps running what it ran ([before]): paired, it restarts only after a `202`.
+     * Asks again every [Timeouts.poll] from [start] (a `409` with a `download`): `GET` while it gets the update, `POST`
+     * once it's `ready`; until a `202`, an answer with nothing to get, or [until] (a skip: a connector may take as long
+     * as it takes, or not read its releases for a while, §9). It keeps running what it ran ([before]): paired, it
+     * restarts only after a `202`. Its `done` may go back (a download that starts again).
      */
     private fun Checking.getting(before: JsonObject, start: Asked, until: TimeSource.Monotonic.ValueTimeMark): Asked {
         var asked = start
-        var done: Long? = null
         while (true) {
             if (asked.status == 202) return asked
             val download = asked.update.obj("download") ?: return asked
-            if (download.string("state") == "downloading") {
-                download.long("done")?.let { now ->
-                    done?.let { was -> expect(now >= was) { "its download's done went from $was to $now while downloading: it only goes forward (§9)" } }
-                    done = now
-                }
-            } else {
-                done = null
+            if (until.hasPassedNow()) {
+                if (problems.isNotEmpty()) fail("still getting its update after ${options.updateWait}")
+                skip("still not switching after ${options.updateWait} (${shown(asked.update)}): --update-wait waits longer")
             }
+            Thread.sleep(timeouts.poll.inWholeMilliseconds)
             if (download.string("state") == "ready") {
                 // A connector already found wrong here isn't made to restart.
                 if (problems.isNotEmpty()) return asked
                 asked = post()
                 continue
             }
-            if (until.hasPassedNow()) {
-                if (problems.isNotEmpty()) fail("still getting its update after ${options.updateWait}")
-                skip("still getting its update after ${options.updateWait} (${shown(asked.update)}): --update-wait waits longer")
-            }
-            Thread.sleep(timeouts.poll.inWholeMilliseconds)
             val answer = try {
                 get()
             } catch (e: Unanswered) {
@@ -198,6 +190,7 @@ internal class Updates(
     /** `POST /couchdog/v1/update`, body `{}` (§9): within [Timeouts.update], `202` or `409` with a valid `Update`. */
     private fun Checking.post(): Asked {
         val answer = wire.call("POST", PATH, timeouts.update, token = token, body = JsonObject(emptyMap()))
+        if (answer.ok && answer.status != 202) fail("$answer: only 202 is switching, and any other answer, a 2xx included, isn't; asked to update, it answers 202 or 409 (§9)")
         val json = validObject(answer, UPDATE, setOf(202, 409))
         consistent(json)
         if (answer.status == 409 && json.obj("download") == null) {

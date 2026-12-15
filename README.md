@@ -67,11 +67,13 @@ java -jar kit/build/libs/couchdog-conformance.jar --address http://localhost:878
   only with a `latest`, and as `code` and `latestCode` say; a download's `done` at most its `total`); its `revision`
   must be 4 or later. By default the kit never asks it to update. `--may-update` lets it `POST`
   `/couchdog/v1/update` to a connector that `updates_itself`, **which restarts the connector**: the answer must come
-  within 30 s, `202` or `409`; while it gets its update the kit asks again every few seconds (up to `--update-wait`,
-  15 minutes by default), its download must only go forward and nothing may restart, and once it's `ready` the kit
-  asks again. After a `202` it must come back within 10 minutes, the same instance, newer or on the version before
-  with a `problem`; the kit says which. A `409` with nothing to get (up to date, `blocked`, a `problem`) is reported,
-  not failed.
+  within 30 s, `202` or `409` (any other `2xx` fails: only `202` is switching), and a `409` while it's behind has a
+  `download`, a `blocked` or a `problem`. While it gets its update, or can't read its releases just now, the kit asks
+  again every few seconds (its `done` may go back), and once it's `ready` it asks to switch again; nothing may
+  restart meanwhile. Still not switching after `--update-wait` (15 minutes by default) is a skip, not a failure.
+  After a `202` it must come back within 10 minutes, the same instance, newer or on the version before with a
+  `problem`; the kit says which. A `409` with nothing to get (up to date, `blocked`, a `problem`) is reported, not
+  failed.
 - **Where the connector reaches the kit**: by default this machine's address on the way to the connector, on any free
   port. A connector in a container on the same machine needs `--couchdog-address http://host.docker.internal:8797`
   (the kit listens on that port; `--listen` for another). `--couchdog-https` serves it over HTTPS with a certificate
