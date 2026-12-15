@@ -67,6 +67,8 @@ a connector is recognised on the network. It says nothing secret. Answer: `hands
   `play_limit` and `not_in_region`; `follow` with absent or empty `seasons` following a show with nothing wanted
   (§6.2); `seasons: "all"` and `future` for `get` and `follow`, with the `follows_future` piece (§6.1); the health
   state `needs_setup` (§8); and where connectors listen and how they're found (§5).
+- **Revision 3** adds a playable's `credit` and `licence` (§6.7), so a title's page can show them without a Play, and
+  `playable_changed` when they change.
 - **Older Couchdogs**: a Couchdog names in its pairing request only the sources it will use, and the connector answers
   only those (§5). A revision-1 Couchdog never names a stream source (a `gives` it doesn't know isn't used, §1), so it
   never sees `"roots": []`.
@@ -297,8 +299,10 @@ if it can look titles up, `finds_titles`; it never lists one of the library's (`
 `searches_again`, `deletes`, `changes_quality`, `chooses_episodes`, `fixes_stuck`, `renames`, `controls_downloads`,
 `follows_tvdb`).
 
-- **What can be played** is on the film or episode: `playable`, `{version, lengthMs?}`, present while it can be
-  played now and absent while it can't (not yet, or no longer). `wanted` is always `false`.
+- **What can be played** is on the film or episode: `playable`, `{version, lengthMs?, credit?, licence?}`, present
+  while it can be played now and absent while it can't (not yet, or no longer). `wanted` is always `false`.
+  - `credit` and `licence` (revision 3): as on the `Play` below, given here so a title's page shows them without asking
+    for a Play, which would count as a play. A source that has them sends them in both places, the same.
   - A film with a `playable` has `hasFile: true`.
   - A show has `hasFile: true` when any of its episodes is playable, and its title's and each season's `files` count
     its playable episodes. `playable` on a show's title is ignored.
@@ -343,7 +347,8 @@ if it can look titles up, `finds_titles`; it never lists one of the library's (`
   refuses a play with `play_limit`. Without the piece, Couchdog reads a stream only while someone plays it, and only
   what the play needs.
 - **`playable_changed`** (an event, §7): what can be played of a title changed (a film's or episodes' `playable`
-  came, went, or got a new version). Couchdog reads the title, and the episodes named, again; for a show with no
+  came, went, or got a new version), or, from revision 3, a `playable`'s `credit` or `licence` changed with its
+  `version` the same: a source sends it then too. Couchdog reads the title, and the episodes named, again; for a show with no
   `episodes` named, all its episodes. A title the source no longer lists at all is `not_found` there. A new title is
   announced the same way (its `playable` came), since `imported` and `imports` don't apply to a stream source.
 - **One playable** per film or episode is all revision 2 offers: its qualities and languages go inside one HLS or DASH
@@ -408,7 +413,7 @@ Events (`events.json#/$defs/Event`), each `{seq, at, type, ...}`:
 | `files_renamed` | `renames: [{from, to}]` | the same files at new paths |
 | `files_replaced` | `replacements: [{from, to}]` | an upgrade replaced files; sent after their `files_gone` |
 | `test` | | asked for with `POST events/test`: nothing happened |
-| `playable_changed` | `title`, `episodes?` (ids) | revision 2: what can be played of the title changed, a new title included (§6.7) |
+| `playable_changed` | `title`, `episodes?` (ids) | revision 2: what can be played of the title changed, a new title included; from revision 3, also a playable's `credit` or `licence` (§6.7) |
 
 Paths are in the pairing's path space (§5). An `imported` event's `at` is the import's own time, to the millisecond
 the same as its entries in `GET imports` (§6.1), and never changes, so Couchdog never tells the same import twice. A

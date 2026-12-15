@@ -20,7 +20,7 @@ class KitTest {
     /** A fake that sends its events again quickly, and is slow (when broken so) past what the kit waits for. */
     private fun fake(
         breakages: Set<Breakage> = emptySet(),
-        revision: Int = 2,
+        revision: Int = Kit.REVISION,
         pruned: Int = 0,
         eventsAge: kotlin.time.Duration = kotlin.time.Duration.ZERO,
         streams: Boolean = false,
@@ -101,6 +101,14 @@ class KitTest {
         val report = run(fake(), https = true, check = { "AAAAAAAA" })
         assertEquals(listOf(Outcome.FAIL), report.outcome("transport.certificate"))
         assertEquals(1, report.results.size)
+    }
+
+    @Test
+    fun `a revision-2 stream connector, its credits only in its plays, passes`() {
+        val report = run(fake(streams = true, library = false, revision = 2), options = noActing)
+        assertEquals(0, report.failed, report.results.filter { it.outcome == Outcome.FAIL }.toString())
+        assertEquals(listOf(Outcome.PASS), report.outcome("stream-films.streams.film"))
+        assertEquals(listOf(Outcome.PASS), report.outcome("stream-shows.streams.episode"))
     }
 
     @Test
