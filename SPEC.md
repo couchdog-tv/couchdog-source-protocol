@@ -154,6 +154,10 @@ Under `/couchdog/v1/sources/{sourceId}/`. Schemas: `calls.json` (named below by 
 - **`titles` comes in pages**, in order of id: `after` (an id; none for the first page) and `limit` (default 500, at
   most 1000; a larger one is read as 1000). The answer has `next` (the `after` for the next page) while there are
   more.
+- **`imports`**: each entry is one import (a film, or a show's episode), at the time it came in. An import's `at` never
+  changes, and it's written the same way wherever it's sent: its entry here and its `imported` event (§7) carry the
+  identical `at`, to the millisecond as written. Couchdog knows an import it already told by its source, title,
+  episode and that `at`.
 - **`get`** names the title by `ids`. `seasons` are the ones asked for (Couchdog has already decided how many). With
   `episode`, `seasons` is exactly one season and only that episode is asked for. `shown` is how Couchdog showed the
   episode, for a source that wants it. The answer: the source's `title` id; the `episodes` it now wants (ids; empty for
@@ -293,7 +297,8 @@ Events (`events.json#/$defs/Event`), each `{seq, at, type, ...}`:
 | `files_replaced` | `replacements: [{from, to}]` | an upgrade replaced files; sent after their `files_gone` |
 | `test` | | asked for with `POST events/test`: nothing happened |
 
-Paths are in the pairing's path space (§5).
+Paths are in the pairing's path space (§5). An `imported` event's `at` is the import's own time, the identical `at`
+its entries in `GET imports` carry (§6.1), and never changes, so Couchdog never tells the same import twice.
 
 ## 8. Health
 

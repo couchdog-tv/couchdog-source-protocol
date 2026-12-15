@@ -65,7 +65,7 @@ class KitTest {
             "shows.episodes.show", "films.disk", "shows.downloads.status", "films.qualities", "films.lookup", "shows.lookup-tvdb",
             "shows.unsupported", "films.unsupported", "shows.paths", "auth.other-source", "pairing.unpair", "shows.events.unreached",
             "shows.events.resent", "shows.events.after-taken", "shows.events.caught-up", "shows.events.readable", "films.events.test",
-            "films.events.after-taken", "events.strays", "shows.actions.key-missing", "films.actions.key-too-long",
+            "films.events.after-taken", "events.strays", "shows.events.imports-match", "shows.actions.key-missing", "films.actions.key-too-long",
             "shows.actions.unsupported", "films.actions.not-found", "shows.idempotency.repeat", "films.idempotency.conflict",
             "shows.idempotency.concurrent", "films.act.get", "films.act.get.claim", "shows.act.get.claim", "films.act.get.repeat", "shows.act.get.again", "shows.act.search",
             "shows.act.rename", "shows.act.choose", "films.act.quality", "shows.act.stop", "films.act.stop", "films.act.delete")) {

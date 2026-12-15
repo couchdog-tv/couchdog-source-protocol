@@ -40,6 +40,7 @@ internal class Events(
         for ((source, log) in logs) {
             checks(source, log, source in quiet)
             testArrived(source, log, asked.getValue(source))
+            importsMatch(source, log, source in quiet)
         }
         standIn.read { standIn.noise }.takeIf { it > 0 }?.let {
             report.note(
@@ -112,6 +113,38 @@ internal class Events(
             }
         }
         return Asked(written, problems)
+    }
+
+    /**
+     * Each `imported` event it sent, and the same import's entry in `GET imports`, carry the identical `at` (spec §6.1,
+     * §7): how Couchdog knows an import it already told.
+     */
+    private fun importsMatch(source: Paired, log: StandIn.StreamLog, quiet: Boolean) {
+        report.check("${source.key}.events.imports-match", "§6.1, §7", "Its imported events and GET imports carry the identical at for each import") {
+            if (quiet) skip("no events")
+            val imported = standIn.read { log.events.values.filter { it.string("type") == "imported" } }
+            if (imported.isEmpty()) skip("it sent no imported event during the run, so there was none to compare")
+            val earliest = imported.mapNotNull { runCatching { Instant.parse(it.string("at")) }.getOrNull() }.minOrNull() ?: fail("no readable at")
+            val entries = validObject(
+                wire.call("GET", root(source) + "imports", timeouts.read, listOf("since" to earliest.toString()), token),
+                "calls.json#/\$defs/Imports",
+            ).objects("imports")
+            for (e in imported) {
+                val title = e.int("title")
+                val at = e.string("at")
+                val episodes = e.objects("episodes")
+                val wanted = if (episodes.isEmpty()) listOf<Pair<Int?, Int?>>(null to null) else episodes.map { it.int("season") to it.int("number") }
+                for ((season, number) in wanted) {
+                    val same = entries.filter { it.int("title") == title && it.int("season") == season && it.int("number") == number }
+                    val what = "title $title${season?.let { " S${it}E$number" } ?: ""}"
+                    if (same.isEmpty()) {
+                        expect(false) { "event ${e.long("seq")} imported $what at $at, and GET imports since $earliest has no entry for it" }
+                    } else {
+                        expect(same.any { it.string("at") == at }) { "event ${e.long("seq")} imported $what at $at; GET imports has it at ${same.map { it.string("at") }}" }
+                    }
+                }
+            }
+        }
     }
 
     private fun testArrived(source: Paired, log: StandIn.StreamLog, asked: Asked) {

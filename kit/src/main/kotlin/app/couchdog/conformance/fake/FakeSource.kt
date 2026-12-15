@@ -116,6 +116,7 @@ enum class Breakage(val flag: String, val fails: String, val what: String) {
     IGNORES_TAKEN("ignores-taken", "events.after-taken", "it goes on after its last batch, whatever was taken"),
     EVENTS_SENT_WRONG("events-sent-wrong", "events.caught-up", "health's eventsSent is one too many"),
     EVENTS_PAGE_TOO_BIG("events-page-too-big", "events.readable", "the events read answers more than 100 in a page"),
+    IMPORT_AT_DIFFERS("import-at-differs", "events.imports-match", "an import's at is written another way in imports than in its event"),
     PRUNES_YOUNG("prunes-young", "events.kept", "it no longer keeps its first 50 events, written minutes ago"),
     NO_TEST_EVENT("no-test-event", "events.test", "events/test answers, and writes no event"),
     KEY_NOT_REQUIRED("key-not-required", "actions.key-missing", "actions need no Idempotency-Key"),
@@ -313,7 +314,7 @@ class FakeSource(
                     else call.json(buildJsonObject { put("freeBytes", 500_000_000_000); put("totalBytes", 2_000_000_000_000) })
                 }
             }
-            get("imports") { withSource(call) { s -> imports(call, s) } }
+            get("imports") { withStream(call) { s, stream -> imports(call, s, stream) } }
             get("upcoming") {
                 withSource(call) { s ->
                     val from = time(call.parameters["from"]) ?: return@withSource call.error(400, "bad_request", "from isn't a time")
@@ -821,7 +822,22 @@ class FakeSource(
         return t
     }
 
-    private suspend fun imports(call: ApplicationCall, s: Source) {
+    /** Its stream's `imported` events as imports: one entry for each episode (or the title), at the event's own `at`. */
+    private fun importsOf(stream: Stream): List<JsonObject> = synchronized(lock) { stream.log.toList() }
+        .filter { it["type"]?.jsonPrimitive?.content == "imported" && it["title"] != null }
+        .flatMap { e ->
+            val at = e.getValue("at").jsonPrimitive.content
+            // Broken: written another way here than in the event (the same time, not the same `at`).
+            val written = if (broken(Breakage.IMPORT_AT_DIFFERS)) at.replace(Regex("(:[0-9]{2})Z$"), "$1.000Z") else at
+            val episodes = e["episodes"]?.jsonArray?.map { it.jsonObject }.orEmpty()
+            if (episodes.isEmpty()) {
+                listOf(buildJsonObject { put("title", e.getValue("title")); put("at", written) })
+            } else {
+                episodes.map { ep -> buildJsonObject { put("title", e.getValue("title")); put("season", ep.getValue("season")); put("number", ep.getValue("number")); put("at", written) } }
+            }
+        }
+
+    private suspend fun imports(call: ApplicationCall, s: Source, stream: Stream) {
         val raw = call.parameters["since"]
         val since = when {
             broken(Breakage.NO_FRACTIONS) && raw?.contains('.') == true -> null
@@ -829,7 +845,7 @@ class FakeSource(
             else -> time(raw)
         } ?: return call.error(400, "bad_request", "since isn't a time")
         val until = call.parameters["until"]?.let { time(it) ?: return call.error(400, "bad_request", "until isn't a time") }
-        val imports = Data.imports(s.titles).filter { val at = Instant.parse(it.string("at")); !at.isBefore(since) && (until == null || at.isBefore(until)) }.map { i ->
+        val imports = (Data.imports(s.titles) + importsOf(stream)).filter { val at = Instant.parse(it.string("at")); !at.isBefore(since) && (until == null || at.isBefore(until)) }.map { i ->
             when {
                 broken(Breakage.OFFSET_TIME) -> JsonObject(i + ("at" to JsonPrimitive(i.string("at")!!.replace("Z", "+00:00"))))
                 broken(Breakage.LOWERCASE_T) -> JsonObject(i + ("at" to JsonPrimitive(i.string("at")!!.replace("T", "t"))))
