@@ -190,6 +190,32 @@ class Wire(val base: String, pinned: String?) {
         throw CheckFailed("GET ${origin.toString().substringBefore('?')}: more than $MAX_REDIRECTS redirects")
     }
 
+    /** Another port of the connector's own host, its certificate not pinned: only read, nothing sent to it. */
+    private val anyCertificate: OkHttpClient by lazy {
+        val ssl = SSLContext.getInstance("TLS").apply { init(null, arrayOf(ShowAnyCertificate), null) }
+        elsewhere.newBuilder().sslSocketFactory(ssl.socketFactory, ShowAnyCertificate).hostnameVerifier { _, _ -> true }.build()
+    }
+
+    /**
+     * GETs the connector's pairing page at [url] (§5) as a browser would ask for it, following no redirect (one is its
+     * sign-in), within [timeout] (else [Unanswered]). On its own origin its pinned certificate is the one trusted.
+     */
+    fun page(url: URI, timeout: Duration): Fetched {
+        val shown = url.toString()
+        val request = Request.Builder().url(shown).header("Accept", "text/html").get().build()
+        val call = (if (isOwn(url)) ownMedia else anyCertificate).newCall(request)
+        call.timeout().timeout(timeout.inWholeMilliseconds, TimeUnit.MILLISECONDS)
+        return try {
+            call.execute().use { response ->
+                Fetched(shown, response.code, response.header("Content-Type"), null, null, response.body.byteStream().use { it.readNBytes(PAGE_BYTES) })
+            }
+        } catch (e: InterruptedIOException) {
+            throw Unanswered("GET $shown didn't answer within ${timeout.inWholeSeconds.coerceAtLeast(1)} s")
+        } catch (e: IOException) {
+            throw Unanswered("GET $shown: nothing answered (${e.message})")
+        }
+    }
+
     private fun sameOrigin(a: URI, b: URI) =
         a.scheme.orEmpty().equals(b.scheme.orEmpty(), ignoreCase = true) && a.host.orEmpty().equals(b.host.orEmpty(), ignoreCase = true) && portOf(a) == portOf(b)
 
@@ -198,6 +224,9 @@ class Wire(val base: String, pinned: String?) {
     companion object {
         private val JSON = "application/json; charset=utf-8".toMediaType()
         private const val MAX_REDIRECTS = 10
+
+        /** As much of a pairing page as the kit reads looking for the code. */
+        private const val PAGE_BYTES = 1 shl 20
 
         /** Percent-encodes [value] whole, spaces as `%20`. */
         fun encode(value: String): String = URLEncoder.encode(value, Charsets.UTF_8).replace("+", "%20")

@@ -36,11 +36,12 @@ class KitTest {
         behind: Boolean = true,
         downloadStartsAgain: Boolean = false,
         cannotReadReleases: Boolean = false,
+        pageSignIn: Boolean = false,
     ) = FakeSource(
         breakages, slow = 3.seconds, streams = streams, library = library, revision = revision,
         retry = 50.milliseconds, pruned = pruned, eventsAge = eventsAge, playHeaders = playHeaders, showsPlayable = showsPlayable,
         needsSetup = needsSetup, update = update, behind = behind, updateTakes = 300.milliseconds, restartTakes = 200.milliseconds,
-        downloadStartsAgain = downloadStartsAgain, cannotReadReleases = cannotReadReleases,
+        downloadStartsAgain = downloadStartsAgain, cannotReadReleases = cannotReadReleases, pageSignIn = pageSignIn,
     )
 
     /** A run that may ask the connector to update itself (§9). */
@@ -89,7 +90,7 @@ class KitTest {
         val failed = report.results.filter { it.outcome == Outcome.FAIL }
         assertTrue(failed.isEmpty(), "failed: ${failed.joinToString { "${it.id} ${it.problems}" }}")
         // Everything ran: both sources' reads, the pieces each lists and doesn't, tokens and unpairing.
-        for (id in listOf("handshake.answers", "pairing.pairs", "pairing.answer-lost", "pairing.code-used-once", "shows.titles.pages",
+        for (id in listOf("handshake.answers", "pairing.page", "pairing.events-host", "pairing.pairs", "pairing.answer-lost", "pairing.code-used-once", "shows.titles.pages",
             "shows.episodes.show", "films.disk", "shows.downloads.status", "films.qualities", "films.lookup", "shows.lookup-tvdb",
             "shows.unsupported", "films.unsupported", "shows.paths", "auth.other-source", "pairing.unpair", "shows.events.unreached",
             "shows.events.resent", "shows.events.after-taken", "shows.events.caught-up", "shows.events.readable", "films.events.test",
@@ -260,6 +261,38 @@ class KitTest {
         val report = run(fake(revision = 1))
         assertEquals(0, report.failed, report.results.filter { it.outcome == Outcome.FAIL }.toString())
         assertTrue(report.results.none { it.id.endsWith(".act.get.all") || it.id.endsWith(".actions.future") })
+    }
+
+    @Test
+    fun `a revision-4 connector, with no pairing page to say, isn't held to revision 5's`() {
+        val report = run(fake(revision = 4))
+        assertEquals(0, report.failed, report.results.filter { it.outcome == Outcome.FAIL }.toString())
+        assertEquals(listOf(Outcome.SKIP), report.outcome("pairing.page"))
+        assertEquals(listOf(Outcome.SKIP), report.outcome("pairing.events-host"))
+    }
+
+    @Test
+    fun `a pairing page behind the connector's own sign-in is one the kit can't see into, and that's no failure`() {
+        val report = run(fake(pageSignIn = true))
+        assertEquals(0, report.failed, report.results.filter { it.outcome == Outcome.FAIL }.toString())
+        assertEquals(listOf(Outcome.SKIP), report.outcome("pairing.page"))
+    }
+
+    @Test
+    fun `a pairing's Couchdog is on the host it came from, by its address, by a name, or loopback for loopback`() {
+        assertTrue(app.couchdog.conformance.fake.sameHost("127.0.0.1", "127.0.0.1"))
+        assertTrue(app.couchdog.conformance.fake.sameHost("localhost", "127.0.0.1"))
+        assertTrue(app.couchdog.conformance.fake.sameHost("::1", "127.0.0.1"))
+        assertFalse(app.couchdog.conformance.fake.sameHost("192.0.2.1", "127.0.0.1"))
+        assertFalse(app.couchdog.conformance.fake.sameHost("192.0.2.1", "192.0.2.2"))
+    }
+
+    @Test
+    fun `the household's networks are private, and the internet isn't`() {
+        for (a in listOf("127.0.0.1", "::1", "10.1.2.3", "172.16.0.9", "192.168.1.20", "169.254.3.4", "100.64.0.1", "100.127.255.254", "fd7a:115c:a1e0::1", "fe80::1"))
+            assertTrue(isPrivate(java.net.InetAddress.getByName(a)), a)
+        for (a in listOf("8.8.8.8", "100.63.255.255", "100.128.0.1", "172.32.0.1", "2001:4860:4860::8888"))
+            assertFalse(isPrivate(java.net.InetAddress.getByName(a)), a)
     }
 
     @Test

@@ -18,6 +18,7 @@ import io.ktor.server.request.receiveText
 import io.ktor.server.response.header
 import io.ktor.server.response.respond
 import io.ktor.server.response.respondBytes
+import io.ktor.server.response.respondRedirect
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.RoutingCall
 import io.ktor.server.routing.delete
@@ -64,12 +65,22 @@ import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
 /**
- * The ways a [FakeSource] can be broken, each against one rule of the spec, and the check ([fails], a check id or the
- * end of one) the kit fails it with. The kit's own tests break the fake each way in turn.
+ * Whether a pairing that came from [remote] may name [host] for Couchdog (§5): [host] resolves to [remote], or both
+ * are loopback. A name that doesn't resolve isn't.
  */
+internal fun sameHost(host: String, remote: String): Boolean {
+    val from = runCatching { java.net.InetAddress.getByName(remote) }.getOrNull() ?: return false
+    val named = runCatching { java.net.InetAddress.getAllByName(host).toList() }.getOrDefault(emptyList())
+    return named.any { it == from || it.isLoopbackAddress && from.isLoopbackAddress }
+}
+
 /** A breakage the kit meets by refusing to go on (exit 2), not by failing a check. */
 const val CANNOT_RUN = "cannot-run"
 
+/**
+ * The ways a [FakeSource] can be broken, each against one rule of the spec, and the check ([fails], a check id or the
+ * end of one) the kit fails it with. The kit's own tests break the fake each way in turn.
+ */
 enum class Breakage(
     val flag: String,
     val fails: String,
@@ -174,6 +185,11 @@ enum class Breakage(
     CREDIT_DIFFERS("credit-differs", "streams.film", "a film's credit in its play differs from its listing's", streams = true),
     CREDIT_ONLY_IN_PLAY("credit-only-in-play", "streams.film", "at revision 3, its films' credit and licence are in their plays and not their listings", streams = true),
     UPDATE_REVISION_3("update-revision-3", "handshake.update", "its handshake says update, and revision 3"),
+    HANDSHAKE_NO_PAIRING("handshake-no-pairing", "handshake.answers", "at revision 5, its handshake doesn't say where its pairing page is"),
+    PAIRING_REVISION_4("pairing-revision-4", "handshake.pairing", "its handshake says where its pairing page is, and revision 4"),
+    PAGE_NOT_THERE("page-not-there", "pairing.page", "its handshake names /pair, and its page is at /"),
+    PAGE_WITHOUT_CODE("page-without-code", "pairing.page", "its page says the code is in its log, and doesn't show it"),
+    EVENTS_TO_ANY_HOST("events-to-any-host", "pairing.events-host", "pairing takes a Couchdog address on any host"),
     UPDATE_GET_NO_TOKEN("update-get-no-token", "update.no-token", "GET /couchdog/v1/update answers without a token"),
     UPDATE_INVALID("update-invalid", "update.get", "its Update has no version"),
     UPDATE_BEHIND_WITHOUT_LATEST("update-behind-without-latest", "update.consistent", "its Update says behind, with no latest"),
@@ -197,7 +213,7 @@ class FakeSource(
     private val streams: Boolean = false,
     private val library: Boolean = true,
     /** The spec's revision it says it's written to: a later one than the kit knows is the kit's to say it can't judge. */
-    private val revision: Int = 4,
+    private val revision: Int = 5,
     /** Headers its plays carry beside the one their URLs need (a `Referer`, an API version). */
     private val playHeaders: Map<String, String> = emptyMap(),
     /** Whether its streamed shows have anything to play yet: without, every season's files is 0, which is honest (§6.7). */
@@ -227,6 +243,8 @@ class FakeSource(
      * `waiting` and a `retryAt`, for good (§9). Not a breakage: the kit asks until `--update-wait`, then skips.
      */
     private val cannotReadReleases: Boolean = false,
+    /** Its pairing page is behind a sign-in of its own (§5), asked for by a redirect: the kit can't see into it. Not a breakage. */
+    private val pageSignIn: Boolean = false,
 ) {
     private fun broken(b: Breakage) = b in breakages
 
@@ -418,6 +436,11 @@ class FakeSource(
             call.json(handshake())
         }
         post("/couchdog/pair") { pair(call) }
+        // Its pairing page (§5), the code shown to whoever reaches it: in the kit's tests, only ever from this machine.
+        get("/") {
+            if (pageSignIn) return@get call.respondRedirect("/sign-in")
+            call.respondText(page(), ContentType.Text.Html)
+        }
         get("/couchdog/v1/update") {
             if (update == null || !paired(call) && !broken(Breakage.UPDATE_GET_NO_TOKEN)) return@get call.error(if (update == null) 404 else 401, if (update == null) "not_found" else "unauthorized")
             call.json(updateNow())
@@ -697,11 +720,19 @@ class FakeSource(
         })
     }
 
+    /** Its pairing page: the code grouped as people read it, and that it changes. */
+    private fun page(): String {
+        val shown = if (broken(Breakage.PAGE_WITHOUT_CODE)) "The pairing code is in this connector's log." else "Pairing code: <b>${code.take(3)}&nbsp;${code.drop(3)}</b>"
+        return "<!doctype html><meta name=viewport content=\"width=device-width\"><title>Fake connector</title>" +
+            "<p>$shown</p><p>Enter it in Couchdog with this connector's address. It changes every 10 minutes.</p>"
+    }
+
     private fun handshake() = buildJsonObject {
         putJsonArray("protocol") { add(JsonPrimitive(1)) }
         val says = when {
             broken(Breakage.STREAM_REVISION_1) -> 1
             broken(Breakage.UPDATE_REVISION_3) -> 3
+            broken(Breakage.PAIRING_REVISION_4) -> 4
             else -> revision
         }
         if (!broken(Breakage.HANDSHAKE_NO_REVISION)) put("revision", says)
@@ -709,6 +740,13 @@ class FakeSource(
         put("name", "Fake connector")
         // A sender sends only what its revision defines (§1): update is revision 4's.
         if (update != null && (revision >= 4 || broken(Breakage.UPDATE_REVISION_3))) put("update", update)
+        // Where its code is (revision 5): its page, at the address it was called at.
+        if (says >= 5 && !broken(Breakage.HANDSHAKE_NO_PAIRING) || broken(Breakage.PAIRING_REVISION_4)) {
+            putJsonObject("pairing") {
+                put("page", if (broken(Breakage.PAGE_NOT_THERE)) "/pair" else "/")
+                put("said", "Open Fake connector's page and enter the code it shows.")
+            }
+        }
         putJsonArray("sources") {
             sources.values.forEach { s ->
                 add(buildJsonObject {
@@ -807,6 +845,11 @@ class FakeSource(
         val request = Json.parseToJsonElement(text).jsonObject
         val asked = request.getValue("code").jsonPrimitive.content
         val from = request.getValue("couchdog").jsonObject.getValue("instance").jsonPrimitive.content
+        // Events go back only to the host the pairing came from (§5, revision 5), without using the code.
+        val events = java.net.URI(request.getValue("couchdog").jsonObject.getValue("address").jsonPrimitive.content).host.removeSurrounding("[", "]")
+        if (revision >= 5 && !broken(Breakage.EVENTS_TO_ANY_HOST) && !sameHost(events, call.request.local.remoteAddress)) {
+            return call.error(400, "bad_request", "Couchdog's address names $events, and this pairing came from ${call.request.local.remoteAddress}")
+        }
         val now = Instant.now()
         val refusal: Triple<Int, String, String?>? = synchronized(lock) {
             used?.let { u ->
