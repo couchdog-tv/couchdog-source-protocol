@@ -558,6 +558,211 @@
       "required": [
         "ids"
       ]
+    },
+    "Play": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "format": "uri-reference",
+          "pattern": "^(https?://|/)"
+        },
+        "form": {
+          "type": "string",
+          "enum": [
+            "file",
+            "hls",
+            "dash"
+          ]
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "headers": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$",
+            "not": {
+              "pattern": "^([Hh][Oo][Ss][Tt]|[Rr][Aa][Nn][Gg][Ee]|[Cc][Oo][Nn][Tt][Ee][Nn][Tt]-[Ll][Ee][Nn][Gg][Tt][Hh]|[Cc][Oo][Nn][Nn][Ee][Cc][Tt][Ii][Oo][Nn]|[Kk][Ee][Ee][Pp]-[Aa][Ll][Ii][Vv][Ee]|[Pp][Rr][Oo][Xx][Yy]-[Aa][Uu][Tt][Hh][Ee][Nn][Tt][Ii][Cc][Aa][Tt][Ee]|[Pp][Rr][Oo][Xx][Yy]-[Aa][Uu][Tt][Hh][Oo][Rr][Ii][Zz][Aa][Tt][Ii][Oo][Nn]|[Pp][Rr][Oo][Xx][Yy]-[Cc][Oo][Nn][Nn][Ee][Cc][Tt][Ii][Oo][Nn]|[Tt][Ee]|[Tt][Rr][Aa][Ii][Ll][Ee][Rr]|[Tt][Rr][Aa][Nn][Ss][Ff][Ee][Rr]-[Ee][Nn][Cc][Oo][Dd][Ii][Nn][Gg]|[Uu][Pp][Gg][Rr][Aa][Dd][Ee])$"
+            }
+          },
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "expiresIn": {
+          "type": "integer",
+          "minimum": 600
+        },
+        "lengthMs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "tracks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "video",
+                  "audio",
+                  "subtitle"
+                ]
+              },
+              "codec": {
+                "type": "string",
+                "minLength": 1
+              },
+              "language": {
+                "type": "string",
+                "minLength": 1
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "default": {
+                "type": "boolean"
+              },
+              "forced": {
+                "type": "boolean"
+              },
+              "width": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "height": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "hdr": {
+                "type": "boolean"
+              },
+              "channels": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          }
+        },
+        "chapters": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "startMs": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "startMs"
+            ]
+          }
+        },
+        "markers": {
+          "type": "object",
+          "properties": {
+            "introStartMs": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "introEndMs": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "creditsStartMs": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": []
+        },
+        "subtitles": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "url": {
+                "type": "string",
+                "format": "uri-reference",
+                "pattern": "^(https?://|/)"
+              },
+              "language": {
+                "type": "string",
+                "minLength": 1
+              },
+              "format": {
+                "type": "string",
+                "enum": [
+                  "srt",
+                  "vtt"
+                ]
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "forced": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "url",
+              "language",
+              "format"
+            ]
+          }
+        },
+        "previews": {
+          "type": "object",
+          "properties": {
+            "url": {
+              "type": "string",
+              "format": "uri-reference",
+              "pattern": "^(https?://|/)"
+            },
+            "form": {
+              "type": "string",
+              "enum": [
+                "hls_iframes"
+              ]
+            }
+          },
+          "required": [
+            "url",
+            "form"
+          ]
+        },
+        "credit": {
+          "type": "string",
+          "minLength": 1
+        },
+        "licence": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https?://"
+        }
+      },
+      "required": [
+        "url",
+        "form",
+        "version"
+      ]
     }
   }
 }

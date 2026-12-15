@@ -18,8 +18,22 @@ class KitTest {
     private val quick = Timeouts(health = 700.milliseconds, read = 5.seconds, action = 5.seconds, retry = 2.seconds)
 
     /** A fake that sends its events again quickly, and is slow (when broken so) past what the kit waits for. */
-    private fun fake(breakages: Set<Breakage> = emptySet(), revision: Int = 1, pruned: Int = 0, eventsAge: kotlin.time.Duration = kotlin.time.Duration.ZERO) =
-        FakeSource(breakages, slow = 3.seconds, revision = revision, retry = 50.milliseconds, pruned = pruned, eventsAge = eventsAge)
+    private fun fake(
+        breakages: Set<Breakage> = emptySet(),
+        revision: Int? = null,
+        pruned: Int = 0,
+        eventsAge: kotlin.time.Duration = kotlin.time.Duration.ZERO,
+        streams: Boolean = false,
+        library: Boolean = true,
+        playHeaders: Map<String, String> = emptyMap(),
+        showsPlayable: Boolean = true,
+    ) = FakeSource(
+        breakages, slow = 3.seconds, streams = streams, library = library, revision = revision ?: if (streams) 2 else 1,
+        retry = 50.milliseconds, pruned = pruned, eventsAge = eventsAge, playHeaders = playHeaders, showsPlayable = showsPlayable,
+    )
+
+    /** A run that acts on nothing: a fake of stream sources alone has no titles to get. */
+    private val noActing: (Options) -> Options = { it.copy(mayAct = false, mayDelete = false, actOn = emptyList()) }
 
     /**
      * Runs the kit against [fake], and holds every run to the kit's two promises: it leaves no pairing behind, and
@@ -89,7 +103,7 @@ class KitTest {
 
     @Test
     fun `a connector written to a later revision is one the kit can't judge, not a failure`() {
-        val report = run(fake(revision = 2))
+        val report = run(fake(revision = Kit.REVISION + 1))
         assertTrue(report.cannotRun!!.contains("newer kit"))
         assertEquals(0, report.failed)
     }
@@ -149,10 +163,80 @@ class KitTest {
         }
     }
 
+    @Test
+    fun `a connector with stream sources beside its library sources passes every check`() {
+        val report = run(fake(streams = true))
+        val failed = report.results.filter { it.outcome == Outcome.FAIL }
+        assertTrue(failed.isEmpty(), "failed: ${failed.joinToString { "${it.id} ${it.problems}" }}")
+        for (id in listOf("handshake.streams", "pairing.pairs", "pairing.path-mismatch", "stream-films.streams.no-library",
+            "stream-shows.streams.no-library", "stream-films.streams.not-wanted", "stream-shows.streams.not-wanted", "stream-films.streams.film",
+            "stream-films.streams.film.none", "stream-shows.streams.episodes", "stream-shows.streams.episode", "stream-shows.streams.episode.none",
+            "stream-shows.episodes", "stream-films.upcoming", "stream-shows.lookup", "stream-films.events.test", "stream-shows.events.delivery",
+            "stream-shows.events.caught-up", "stream-films.actions.key-missing", "stream-films.idempotency.conflict", "films.act.get", "shows.paths")) {
+            assertEquals(listOf(Outcome.PASS), report.outcome(id), id)
+        }
+        // Nothing of the library's is asked of a stream source but to see it unsupported.
+        for (id in listOf("files", "disk", "imports", "paths", "act.get")) {
+            assertTrue(report.results.none { it.id == "stream-films.$id" || it.id == "stream-shows.$id" }, id)
+        }
+        assertEquals(listOf(Outcome.SKIP), report.outcome("stream-films.actions.not-found"))
+        assertEquals(listOf(Outcome.SKIP), report.outcome("stream-shows.events.imports-match"))
+    }
+
+    @Test
+    fun `a connector of stream sources alone passes, with no folders to mismatch`() {
+        val report = run(fake(streams = true, library = false), options = noActing)
+        assertEquals(0, report.failed, report.results.filter { it.outcome == Outcome.FAIL }.toString())
+        assertEquals(listOf(Outcome.SKIP), report.outcome("pairing.path-mismatch"))
+        assertEquals(listOf(Outcome.PASS), report.outcome("stream-films.streams.film"))
+        assertEquals(listOf(Outcome.PASS), report.outcome("stream-films.events.caught-up"))
+    }
+
+    @Test
+    fun `over HTTPS, a stream on the connector's own address is fetched with its pinned certificate`() {
+        val report = run(fake(streams = true, library = false), https = true, options = noActing)
+        assertEquals(0, report.failed, report.results.filter { it.outcome == Outcome.FAIL }.toString())
+        assertEquals(listOf(Outcome.PASS), report.outcome("stream-shows.streams.episode"))
+    }
+
+    @Test
+    fun `a play's ordinary headers don't blank the report, and its secret one is never shown`() {
+        val lines = mutableListOf<String>()
+        val fake = fake(streams = true, library = false, playHeaders = mapOf("Referer" to "https://example.org/", "X-Api-Version" to "2"))
+        val started = fake.start()
+        try {
+            val report = Report { lines += it }
+            Kit(noActing(Options(started.address, fake.code, timeouts = quick)), report).run()
+            assertEquals(0, report.failed, report.results.filter { it.outcome == Outcome.FAIL }.toString())
+            val shown = lines.joinToString("\n") + report.json()
+            assertFalse("not shown)" in shown, "something was blanked as a secret")
+            assertTrue("checking episode 2201 of show 22" in shown, "the report lost its numbers")
+        } finally {
+            started.stop()
+        }
+    }
+
+    @Test
+    fun `shows with nothing playable yet, every season's files 0, are skipped, not failed`() {
+        val report = run(fake(streams = true, library = false, showsPlayable = false), options = noActing)
+        assertEquals(0, report.failed, report.results.filter { it.outcome == Outcome.FAIL }.toString())
+        assertEquals(listOf(Outcome.SKIP), report.outcome("stream-shows.streams.episode"))
+        assertEquals(listOf(Outcome.PASS), report.outcome("stream-shows.streams.episodes"))
+    }
+
+    @Test
+    fun `acting on a stream source's title is one the kit can't do, touching nothing`() {
+        val fake = fake(streams = true, library = false)
+        val report = run(fake, options = { it.copy(actOn = listOf(ActOn("stream-films", "tmdb", "71007"))) })
+        assertTrue(report.cannotRun!!.contains("gives a stream"), report.cannotRun)
+        assertFalse(fake.changed, "the fake was changed")
+    }
+
     @ParameterizedTest
     @EnumSource(Breakage::class)
     fun `a broken connector fails the check for what's broken`(breakage: Breakage) {
-        val report = run(fake(setOf(breakage)), keepsPairings = breakage == Breakage.UNPAIR_KEEPS_TOKEN)
+        val fake = if (breakage.streams) fake(setOf(breakage), streams = true, library = false) else fake(setOf(breakage))
+        val report = run(fake, options = if (breakage.streams) noActing else { it -> it }, keepsPairings = breakage == Breakage.UNPAIR_KEEPS_TOKEN)
         if (breakage.fails == CANNOT_RUN) {
             assertTrue(report.cannotRun != null, "${breakage.flag} should stop the run, exit 2")
             if (breakage == Breakage.GET_WRONG_TITLE) {

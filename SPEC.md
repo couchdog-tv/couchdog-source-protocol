@@ -44,6 +44,10 @@ a connector is recognised on the network. It says nothing secret. Answer: `hands
 
 - `instance`: made once when the connector is installed and kept for good. Installed again, it's a new one.
 - Each source's `key` is unique within the connector and never changes.
+- `gives` is what the source brings: `library_file`, files in the library, which Couchdog's media server lists and
+  plays (a download manager); `place_to_watch`, where a title can be watched outside Couchdog (another app or
+  service), with nothing for Couchdog itself to play; `stream` (revision 2), something Couchdog's own player plays,
+  with no files (§6.7).
 - `pieces` are what the source can do beyond the core (§6.2). Couchdog uses a piece only when it's listed.
 - `setup` lists what the source needs from the household, each `{key, label, secret, optional}`. A secret is never
   shown again once entered.
@@ -57,6 +61,13 @@ a connector is recognised on the network. It says nothing secret. Answer: `hands
   only adds: an optional field, a piece, an enum value, an event type, a catalogue in `ids` (§4). `revision` in the
   handshake says which one the connector was written to; a reader written to an older one still reads it (§1).
   Couchdog sends a connector only what its revision defines.
+- **Revision 2** adds sources that give a stream Couchdog's own player plays (§6.7): `gives: stream`, a film's or
+  episode's `playable`, the play calls, the `reads_ahead` piece, the `playable_changed` event and the errors
+  `play_limit` and `not_in_region`; and `follow` with absent or empty `seasons` following a show with nothing wanted
+  (§6.2).
+- **Older Couchdogs**: a Couchdog names in its pairing request only the sources it will use, and the connector answers
+  only those (§5). A revision-1 Couchdog never names a stream source (a `gives` it doesn't know isn't used, §1), so it
+  never sees `"roots": []`.
 - With no major in common, Couchdog says so in the source's health ("needs updating"). It never fails silently.
 - The conformance kit (`kit/`) checks a connector against every major it lists, at the revision it says.
 
@@ -105,16 +116,21 @@ Rules:
   it can be corrected and sent again.
 - **Pairing again**: a pairing from a Couchdog `instance` the connector is already paired with replaces the old one:
   old tokens and streams end. New streams start (§7).
-- **Sources**: the request names at least one of the connector's sources; it can leave some out. A key the connector
-  doesn't have is `unknown_source`.
+- **Sources**: the request names at least one of the connector's sources, the ones Couchdog will use; it can leave
+  some out. The connector answers for the sources named, and no others. A key the connector doesn't have is
+  `unknown_source`.
 - **Adopting** an id: the connector accepts only when its source keeps the same ids the old one did (pointed at the
-  same program and library), else `cannot_adopt`.
+  same program and library), else `cannot_adopt`. A stream source accepts it only from the same Couchdog
+  `instance` pairing again with the same `sourceId`.
 - **Path space**: Couchdog names the space every path is in (`library`: its own folders; `media_server`: the paths its
   media server lists) and its root folders there. The connector maps its own paths into that space. Each root folder
   it answers with must be one of Couchdog's roots or inside one, by whole path segments (`/data/tv/Anime` is inside
   `/data/tv`; `/data/tv2` isn't), else `path_mismatch`, naming the folder. Every path is absolute in its space
   (`/data/tv`, or on Windows `D:\Media\TV`, either slash, its letters' case not counting), and never has a `.` or `..`
   segment. Couchdog ignores, and logs, any path a connector later sends that isn't inside the roots it answered with.
+  A **stream source** (§6.7) has no files, so it always answers with no roots (`"roots": []`), and Couchdog accepts
+  that from it alone; every other source answers at least one. The request's `space` is sent all the same, and a
+  stream source ignores it.
 - **Tokens** are sent as `Authorization: Bearer <token>`, at least 32 characters, random. One pair per pairing. The
   connector refuses a call for a `SourceId` its token wasn't paired for (`forbidden`), and Couchdog refuses events for
   one.
@@ -167,6 +183,8 @@ Under `/couchdog/v1/sources/{sourceId}/`. Schemas: `calls.json` (named below by 
   again for what it already wants, it claims nothing new: `seasons` empty, and `alreadyWanted` or `alreadyHere`.
 - **`stop`** stops getting the title (with `season`, that season): it's no longer `wanted`, and what's on disk stays.
 - **A source never learns who asked**: no person's name or id is ever sent.
+- **A stream source** (§6.7) brings nothing into the library, so `get`, `stop`, `disk`, `imports` and
+  `titles/{id}/files` are `unsupported` for it; `upcoming` lists what it expects to add, or nothing.
 
 ### 6.2 Pieces (only when listed)
 
@@ -186,7 +204,9 @@ Under `/couchdog/v1/sources/{sourceId}/`. Schemas: `calls.json` (named below by 
 
 `Said` is `{said, details?}`: words for the person, and anything worth passing on. A source without a piece answers
 its calls `unsupported`. `GET lookup` is two pieces' call, told apart by its query: with `q`, it's `finds_titles`'s;
-with `tvdb`, `follows_tvdb`'s.
+with `tvdb`, `follows_tvdb`'s. `follow`'s `seasons` are the ones wanted. From revision 2, absent or empty, the show is
+followed with nothing wanted, and a show already followed keeps what it wants (nothing is unwanted); to a revision-1
+connector, Couchdog sends `seasons: []` explicitly.
 
 ### 6.3 Downloads
 
@@ -201,8 +221,10 @@ Every `POST` and `DELETE` above is an **action**, except `POST downloads/status`
 `downloads/describe`, which are reads sent as `POST` for their bodies: they change nothing, need no key, may be retried
 and get a read's timeout. An action carries an `Idempotency-Key` header (at most 64 characters), new for each call
 Couchdog makes for something a person did: one key per call, never the same key on two calls, even when one thing a
-person did takes several. The key is checked after the token and before anything else: without one, or with a longer
-one, the answer is `bad_request`.
+person did takes several. A source checks an action in this order: the token; then the key, whose absence or
+excess length (more than 64 characters) is `bad_request`; then whether it has the call at all (`unsupported`, §6.2,
+§6.7); then the key's earlier use (below); then the rest. So a stream source's `get` without a key is `bad_request`,
+and with a key `unsupported`.
 - A key is the source's, within its pairing, and kept at least 24 hours.
 - The same key again, on the same call (method and path) with the same body (compared as JSON values, so its fields'
   order and spacing don't count), gets the first answer again and does nothing more. On another call, or with another
@@ -234,11 +256,72 @@ object, a time that isn't one) is `bad_request`.
 | 401 | `unauthorized` (no token, or one not known), `wrong_code` |
 | 403 | `forbidden` (a token for another `SourceId`) |
 | 404 | `not_found` (no such title, episode, file or item) |
-| 409 | `cannot` (can't do it now), `idempotency_conflict`, `in_progress`, `cannot_adopt`, `path_mismatch`, `unknown_stream` |
+| 409 | `cannot` (can't do it now), `idempotency_conflict`, `in_progress`, `cannot_adopt`, `path_mismatch`, `unknown_stream`, `play_limit` (§6.7) |
 | 410 | `gone` (events past what's kept), `code_expired` |
 | 429 | `too_many`, with `Retry-After` |
+| 451 | `not_in_region` (§6.7) |
 | 501 | `unsupported` (the source doesn't have that piece) |
 | 503 | `not_ready` (starting, or its own apps aren't answering) |
+
+### 6.7 Streams (revision 2)
+
+A source with `gives: stream` hands Couchdog something to play in its own player, rather than bringing a file into
+the library. Its `speed` is `right_away`: a title is ready as soon as it's listed. Its pieces are `reads_ahead` and,
+if it can look titles up, `finds_titles`; it never lists one of the library's (`downloads`, `replaces_copies`,
+`searches_again`, `deletes`, `changes_quality`, `chooses_episodes`, `fixes_stuck`, `renames`, `controls_downloads`,
+`follows_tvdb`).
+
+- **What can be played** is on the film or episode: `playable`, `{version, lengthMs?}`, present while it can be
+  played now and absent while it can't (not yet, or no longer). `wanted` is always `false`.
+  - A film with a `playable` has `hasFile: true`.
+  - A show has `hasFile: true` when any of its episodes is playable, and its title's and each season's `files` count
+    its playable episodes. `playable` on a show's title is ignored.
+- **`version`** is the source's own string, and changes whenever what's behind it changes (a new copy, a new encode),
+  never otherwise. Couchdog keeps what it works out about it (its tracks, intros and credits, black bars) by its title
+  or episode and `version`, and works it out again for a new one. Within one `version`, positions are the same: a
+  moment is at the same time in every play, so Couchdog can switch to a fresh URL at the current position mid-play.
+- **`GET titles/{id}/play`** (a film) and **`GET episodes/{id}/play`** → `Play`. Couchdog asks at each play, and
+  again for a play that outlasts `expiresIn`; it never keeps the URL longer. A read, with a read's timeout (§6.5),
+  but a source should answer within a few seconds, as someone is waiting.
+  - **Who reads it**: Couchdog's server, which relays or remuxes it for the household's devices. `headers` never
+    leave the server, and devices are never given `url`.
+  - `url` and `form`: `file` (one file, answering range requests), `hls` (a playlist) or `dash` (a manifest). No
+    DRM: what Couchdog can't read isn't listed.
+  - `headers`: sent with every request for a URL of the `Play` (its `url`, what its playlist or manifest names, its
+    `subtitles` and `previews`) on `url`'s origin (scheme, host and port), and with nothing on any other origin. Their
+    names are HTTP tokens, never `Host`, `Range`, `Content-Length` or a hop-by-hop header (`Connection`,
+    `Keep-Alive`, `Proxy-Authenticate`, `Proxy-Authorization`, `Proxy-Connection`, `TE`, `Trailer`,
+    `Transfer-Encoding`, `Upgrade`), whatever their case: Couchdog sets those itself.
+  - `expiresIn`: for how many seconds from when Couchdog receives the answer `url` (and what it names) can be read,
+    at least 600. Absent, Couchdog takes it as 6 hours.
+  - `version`: as on the title or episode. One that differs means it changed between the two reads; Couchdog reads
+    the title again.
+  - Optional, each sparing Couchdog a read of the stream: `lengthMs`, `sizeBytes`, `tracks` (`kind`, `codec`,
+    `language` as BCP 47, `width`, `height`, `hdr`, `channels`, `default`, `forced`), `chapters`, `markers` (where an
+    intro starts and ends, where credits start), `subtitles` (files beside the stream: `url`, `language`, `format`
+    `srt` or `vtt`, `forced`), `previews` (an HLS I-frame playlist for the seek bar).
+  - `credit` and `licence`: the words a title's page must show (a Creative Commons licence's attribution) and the
+    licence's address.
+- **Addresses and trust**: `url`, `subtitles[].url` and `previews.url` are absolute, or relative (starting with `/`)
+  to the address Couchdog called the connector at. That address's origin (scheme, host and port) is the connector's
+  own address, reached as the connector is: over HTTPS by its pinned certificate, and over plain HTTP where §5 allows
+  it. Any other origin is `https`, trusted as the web is, and Couchdog refuses it when it's a loopback, link-local or
+  private address. Couchdog follows a redirect only to `https`, or within the connector's own origin, and never
+  carries `headers` to another origin.
+- **Refusals**: a film or episode without a `playable` is `not_found`; the account's streams all in use is
+  `play_limit` (409, and it may carry `Retry-After`); not available where Couchdog is, `not_in_region` (451); the
+  provider behind the source not answering now, `not_ready` (503). `said` names it for the person.
+- **`reads_ahead`** (a piece): Couchdog may read a stream outside a play, to work out ahead what a first play needs
+  (its tracks, intros and credits, black bars, seek-bar pictures), at most two streams of a source at a time. Reading
+  ahead counts against the source's streams: plays go first, and Couchdog stops reading ahead from a source that
+  refuses a play with `play_limit`. Without the piece, Couchdog reads a stream only while someone plays it, and only
+  what the play needs.
+- **`playable_changed`** (an event, §7): what can be played of a title changed (a film's or episodes' `playable`
+  came, went, or got a new version). Couchdog reads the title, and the episodes named, again; for a show with no
+  `episodes` named, all its episodes. A title the source no longer lists at all is `not_found` there. A new title is
+  announced the same way (its `playable` came), since `imported` and `imports` don't apply to a stream source.
+- **One playable** per film or episode is all revision 2 offers: its qualities and languages go inside one HLS or DASH
+  presentation. Alternatives may come in a later revision.
 
 ## 7. Events from a source to Couchdog
 
@@ -261,7 +344,9 @@ at most 100 events in the order they happened. Answer: `EventAnswer`, `{taken}`.
   - Answered `gone`, it reads `GET imports?since=&until=` instead: since the `at` of the last event it took (with
     none taken, the source's `pairedAt`, or for a source that sent none, Couchdog's own time at pairing less an hour, a
     margin for clocks), until the `at` of the batch's first event. All of them are the source's own times. Couchdog
-    never tells the same import's news twice: it keeps what it has told.
+    never tells the same import's news twice: it keeps what it has told. A stream source has no imports (§6.7):
+    Couchdog reads its titles, and a show's episodes, again instead, which is also how a lost `playable_changed` is
+    made good.
   - Then, if it's still short of the batch (`gone`, or events that stopped short without it), it takes the stream from
     the batch's first number (`taken` becomes that number less one), and says in the source's health that events
     were lost.
@@ -284,7 +369,7 @@ at most 100 events in the order they happened. Answer: `EventAnswer`, `{taken}`.
   `eventsSent`, §8). Asked for numbers older than it keeps: `gone`.
 - **A new stream** (a new pairing, an adopted id, a connector that lost its data) starts at 1. Couchdog catches up
   what fell between with `GET imports?since=` from its last event in the old stream, or from when the pairing
-  started, and does the same after a `gone`.
+  started, and does the same after a `gone`; for a stream source, it reads its titles, and a show's episodes, again.
 
 Events (`events.json#/$defs/Event`), each `{seq, at, type, ...}`:
 
@@ -297,6 +382,7 @@ Events (`events.json#/$defs/Event`), each `{seq, at, type, ...}`:
 | `files_renamed` | `renames: [{from, to}]` | the same files at new paths |
 | `files_replaced` | `replacements: [{from, to}]` | an upgrade replaced files; sent after their `files_gone` |
 | `test` | | asked for with `POST events/test`: nothing happened |
+| `playable_changed` | `title`, `episodes?` (ids) | revision 2: what can be played of the title changed, a new title included (§6.7) |
 
 Paths are in the pairing's path space (§5). An `imported` event's `at` is the import's own time, to the millisecond
 the same as its entries in `GET imports` (§6.1), and never changes, so Couchdog never tells the same import twice. A
@@ -305,7 +391,8 @@ show source's `imported` event always lists its `episodes`, one for each episode
 ## 8. Health
 
 `GET health` → `Health`: `state` is `fine`, `problems` (with `said`: its own words for each, "the provider refused
-the password") or `cannot_tell`. `reachesCouchdog` is false when its events can't be delivered (Couchdog not answering,
+the password") or `cannot_tell`. A source that `cannot_tell` may still serve titles and plays (§6.7) from what it last
+read. `reachesCouchdog` is false when its events can't be delivered (Couchdog not answering,
 or refusing its token). `eventsSent` is the last number it has written in each of its streams, by stream id, so
 Couchdog can tell when events are waiting. Couchdog adds "not answering" itself when a source doesn't answer within
 5 s.

@@ -47,7 +47,8 @@
       "type": "string",
       "enum": [
         "library_file",
-        "place_to_watch"
+        "place_to_watch",
+        "stream"
       ]
     },
     "Piece": {
@@ -63,7 +64,8 @@
         "fixes_stuck",
         "renames",
         "controls_downloads",
-        "follows_tvdb"
+        "follows_tvdb",
+        "reads_ahead"
       ]
     },
     "SetupField": {
@@ -166,6 +168,22 @@
         }
       },
       "required": []
+    },
+    "Playable": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "lengthMs": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "version"
+      ]
     },
     "Season": {
       "type": "object",
@@ -274,6 +292,9 @@
             "id",
             "name"
           ]
+        },
+        "playable": {
+          "$ref": "types.json#/$defs/Playable"
         }
       },
       "required": [
@@ -328,6 +349,9 @@
         },
         "description": {
           "$ref": "types.json#/$defs/EpisodeDescription"
+        },
+        "playable": {
+          "$ref": "types.json#/$defs/Playable"
         }
       },
       "required": [
@@ -648,7 +672,9 @@
             "code_expired",
             "too_many",
             "unsupported",
-            "not_ready"
+            "not_ready",
+            "play_limit",
+            "not_in_region"
           ]
         },
         "said": {
