@@ -193,7 +193,8 @@ Under `/couchdog/v1/sources/{sourceId}/`. Schemas: `calls.json` (named below by 
 
 `Said` is `{said, details?}`: words for the person, and anything worth passing on. A source without a piece answers
 its calls `unsupported`. `GET lookup` is two pieces' call, told apart by its query: with `q`, it's `finds_titles`'s;
-with `tvdb`, `follows_tvdb`'s.
+with `tvdb`, `follows_tvdb`'s. `follow`'s `seasons` are the ones wanted; absent or empty, the show is followed with
+nothing wanted.
 
 ### 6.3 Downloads
 
