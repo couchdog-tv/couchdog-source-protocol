@@ -26,6 +26,12 @@ over HTTPS), checks every core read of each source and the reads of every piece 
 check names the section of `SPEC.md` it checks; the run ends with what passed and failed, and what the kit doesn't
 check yet.
 
+A **stream source** (`gives: stream`, revision 2) pairs with no folders and is never asked for files: the kit checks
+that `get`, `stop`, `disk`, `imports` and `titles/{id}/files` answer `unsupported`, that it's `right_away` and wants
+nothing, and, for up to three films or one show's episode, that `GET .../stream` gives the title's `version`, an
+`expires` at least 10 minutes away and a URL that answers as its form says (a range of a file, the start of a playlist
+or manifest), and that what has no stream is `not_found`.
+
 Its events go to a **stand-in Couchdog** the kit serves. It asks each source for test events (`POST events/test`),
 refuses its token for a while (health must say so, and the events must come again from 1), takes one batch only in
 part (the next must start just after it), then takes them as Couchdog does, and reads them back with `GET events`.
@@ -59,8 +65,9 @@ java -jar kit/build/libs/couchdog-conformance.jar --address http://localhost:879
   check passed, 1 when one failed and 2 when the kit couldn't run. A connector's CI starts it, reads the code it
   shows, and runs the kit.
 - **To see a run**, the kit serves a fake connector: `java -jar couchdog-conformance.jar fake-source` prints its
-  address and code (`--https` for a certificate of its own, `--break pages-skip` to see a failure; `--help` lists
-  them). The kit's own tests run it against the fake, passing it as it is and failing it broken each way.
+  address and code (`--https` for a certificate of its own, `--streams` to add stream sources, `--break pages-skip`
+  to see a failure; `--help` lists them). The kit's own tests run it against the fake, passing it as it is and
+  failing it broken each way.
 
 The kit is Kotlin on the JVM, as Couchdog's own client is, so both read the protocol the same way; it checks against
 the schemas of the commit it was built from.
