@@ -43,8 +43,18 @@ class Answer(val method: String, val path: String, val status: Int, val contentT
     override fun toString() = "$method $path answered $status"
 }
 
-/** What fetching a stream's URL gave: its status, Content-Type and the start of its body. [url] is shown without its query. */
-class Fetched(val url: String, val status: Int, val contentType: String?, val bytes: ByteArray) {
+/**
+ * What fetching a Play's URL gave (spec §6.7): its status, the headers the kit reads, and the start of its body. [url]
+ * is where it ended, after any redirects, shown without its query.
+ */
+class Fetched(
+    val url: String,
+    val status: Int,
+    val contentType: String?,
+    val contentRange: String?,
+    val contentLength: Long?,
+    val bytes: ByteArray,
+) {
     val ok get() = status in 200..299
 
     override fun toString() = "GET $url answered $status"
@@ -105,45 +115,75 @@ class Wire(val base: String, pinned: String?) {
         }
     }
 
-    /** Anywhere else a stream can be (a CDN, another host): trusted as any HTTPS client trusts, with no token of the kit's. */
+    /** The connector's own origin, as the kit calls it (§6.7): its scheme, host and port. */
+    private val own: URI = URI(base)
+
+    /** On its own origin: its pinned certificate, following no redirect by itself. */
+    private val ownMedia: OkHttpClient by lazy { client.newBuilder().followRedirects(false).followSslRedirects(false).build() }
+
+    /** Anywhere else a stream can be (a CDN, another host): trusted as the web is, following no redirect by itself. */
     private val elsewhere: OkHttpClient by lazy {
         OkHttpClient.Builder().connectTimeout(0, TimeUnit.MILLISECONDS).readTimeout(0, TimeUnit.MILLISECONDS)
-            .writeTimeout(0, TimeUnit.MILLISECONDS).retryOnConnectionFailure(false).build()
+            .writeTimeout(0, TimeUnit.MILLISECONDS).retryOnConnectionFailure(false).followRedirects(false).followSslRedirects(false).build()
     }
+
+    /** [url] as Couchdog reads it: absolute, or relative to the address it calls the connector at (§6.7). */
+    fun resolve(url: String): URI = own.resolve(url)
+
+    /** Whether [uri] is on the connector's own origin (§6.7). */
+    fun isOwn(uri: URI): Boolean = sameOrigin(uri, own)
 
     /**
-     * GETs a stream's [url] (spec §6.7) with its [headers] and nothing of the kit's own, reading at most [maxBytes] of
-     * its body, within [timeout], else [Unanswered]. On the connector's own address (its scheme, host and port), its
-     * pinned certificate is the one trusted, as on every other call.
+     * GETs a Play's [url] (spec §6.7), resolved as [resolve] does, reading at most [maxBytes] of its body within
+     * [timeout] (else [Unanswered]). [headers] go only to [url]'s own origin, on every hop. Redirects are followed by
+     * hand, as Couchdog follows them: only to `https`, or within the connector's own origin (failing the check for
+     * any other). On the connector's own origin, its pinned certificate is the one trusted.
      */
     fun fetch(url: String, headers: Map<String, String>, timeout: Duration, maxBytes: Int): Fetched {
-        val shown = url.substringBefore('?')
-        val ours = runCatching {
-            val (a, b) = URI(url) to URI(base)
-            a.scheme.equals(b.scheme, ignoreCase = true) && a.host.equals(b.host, ignoreCase = true) && portOf(a) == portOf(b)
-        }.getOrDefault(false)
-        val request = try {
-            Request.Builder().url(url).apply { headers.forEach { (k, v) -> header(k, v) } }.get().build()
-        } catch (e: IllegalArgumentException) {
-            throw Unanswered("$shown isn't a URL that can be fetched (${e.message})")
-        }
-        val call = (if (ours) client else elsewhere).newCall(request)
-        call.timeout().timeout(timeout.inWholeMilliseconds, TimeUnit.MILLISECONDS)
-        return try {
-            call.execute().use { response ->
-                Fetched(shown, response.code, response.header("Content-Type"), response.body.byteStream().use { it.readNBytes(maxBytes) })
+        val origin = resolve(url)
+        var at = origin
+        repeat(MAX_REDIRECTS + 1) {
+            val shown = at.toString().substringBefore('?')
+            val request = try {
+                Request.Builder().url(at.toString()).apply { if (sameOrigin(at, origin)) headers.forEach { (k, v) -> header(k, v) } }.get().build()
+            } catch (e: IllegalArgumentException) {
+                throw Unanswered("$shown isn't a URL that can be fetched (${e.message})")
             }
-        } catch (e: InterruptedIOException) {
-            throw Unanswered("GET $shown didn't answer within ${timeout.inWholeSeconds.coerceAtLeast(1)} s")
-        } catch (e: IOException) {
-            throw Unanswered("GET $shown: nothing answered (${e.message})")
+            val call = (if (isOwn(at)) ownMedia else elsewhere).newCall(request)
+            call.timeout().timeout(timeout.inWholeMilliseconds, TimeUnit.MILLISECONDS)
+            val next = try {
+                call.execute().use { response ->
+                    val location = response.header("Location")
+                    if (response.code in 300..399 && location != null) {
+                        at.resolve(location)
+                    } else {
+                        return Fetched(
+                            shown, response.code, response.header("Content-Type"), response.header("Content-Range"),
+                            response.header("Content-Length")?.toLongOrNull(), response.body.byteStream().use { it.readNBytes(maxBytes) },
+                        )
+                    }
+                }
+            } catch (e: InterruptedIOException) {
+                throw Unanswered("GET $shown didn't answer within ${timeout.inWholeSeconds.coerceAtLeast(1)} s")
+            } catch (e: IOException) {
+                throw Unanswered("GET $shown: nothing answered (${e.message})")
+            }
+            if (!isOwn(next) && !next.scheme.orEmpty().equals("https", ignoreCase = true)) {
+                throw CheckFailed("GET $shown redirects to ${next.toString().substringBefore('?')}: Couchdog follows a redirect only to https, or within the connector's own address (§6.7)")
+            }
+            at = next
         }
+        throw CheckFailed("GET ${origin.toString().substringBefore('?')}: more than $MAX_REDIRECTS redirects")
     }
 
-    private fun portOf(uri: URI) = if (uri.port != -1) uri.port else if (uri.scheme.equals("https", ignoreCase = true)) 443 else 80
+    private fun sameOrigin(a: URI, b: URI) =
+        a.scheme.orEmpty().equals(b.scheme.orEmpty(), ignoreCase = true) && a.host.orEmpty().equals(b.host.orEmpty(), ignoreCase = true) && portOf(a) == portOf(b)
+
+    private fun portOf(uri: URI) = if (uri.port != -1) uri.port else if (uri.scheme.orEmpty().equals("https", ignoreCase = true)) 443 else 80
 
     companion object {
         private val JSON = "application/json; charset=utf-8".toMediaType()
+        private const val MAX_REDIRECTS = 10
 
         /** Percent-encodes [value] whole, spaces as `%20`. */
         fun encode(value: String): String = URLEncoder.encode(value, Charsets.UTF_8).replace("+", "%20")

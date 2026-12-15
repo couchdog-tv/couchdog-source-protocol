@@ -122,9 +122,8 @@ internal class Actions(
         report.check("${source.key}.idempotency.conflict", "§6.4", "The same key on another call, or with another body, is idempotency_conflict") {
             val key = newKey()
             if (!send(source, test, key).ok) fail("POST events/test didn't answer")
-            // A stream source's get is unsupported (§6.1): the spec doesn't say whether that or the key's conflict comes first.
-            val alsoFine = if (source.givesStream) arrayOf("unsupported") else emptyArray()
-            each { refused(send(source, Call("POST", "get", nothing()), key), "idempotency_conflict", *alsoFine) }
+            // A stream source's get is unsupported (§6.1), which is checked before the key's earlier use (§6.4's order).
+            each { refused(send(source, Call("POST", "get", nothing()), key), if (source.givesStream) "unsupported" else "idempotency_conflict") }
             each { refused(send(source, Call("POST", "events/test", buildJsonObject { put("other", true) }), key), "idempotency_conflict") }
         }
         report.check("${source.key}.idempotency.concurrent", "§6.4", "The same key twice at once acts once: the first answer, or in_progress") {

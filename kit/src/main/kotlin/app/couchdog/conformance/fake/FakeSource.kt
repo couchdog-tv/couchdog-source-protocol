@@ -146,9 +146,21 @@ enum class Breakage(
     STREAM_SPEED_LATER("stream-speed-later", "handshake.streams", "its stream sources' speed is later", streams = true),
     STREAM_WANTED("stream-wanted", "streams.not-wanted", "a stream source's film is wanted", streams = true),
     STREAM_GET_ANSWERS("stream-get-answers", "streams.no-library", "a stream source's get answers as a library's does (not_found), not unsupported", streams = true),
-    STREAM_VERSION_DIFFERS("stream-version-differs", "streams.film", "a stream's version isn't the one its title has", streams = true),
-    STREAM_URL_DEAD("stream-url-dead", "streams.film", "a stream's URL answers 404", streams = true),
-    STREAM_EXPIRED("stream-expired", "streams.film", "a stream's expires is already past", streams = true),
+    STREAM_VERSION_DIFFERS("stream-version-differs", "streams.film", "a film's play has another version than the film", streams = true),
+    STREAM_URL_DEAD("stream-url-dead", "streams.film", "a play's URL answers 404", streams = true),
+    STREAM_ROOTS("stream-roots", "pairing.pairs", "a stream source answers pairing with a folder", streams = true),
+    STREAM_REVISION_1("stream-revision-1", "handshake.streams", "it has stream sources and says revision 1", streams = true),
+    STREAM_LIBRARY_PIECE("stream-library-piece", "handshake.streams", "a stream source lists downloads", streams = true),
+    FILM_WITHOUT_PLAYABLE_PLAYS("film-without-playable-plays", "streams.film.none", "a film without a playable answers a Play", streams = true),
+    EPISODE_VERSION_DIFFERS("episode-version-differs", "streams.episode", "an episode's play has another version than the episode", streams = true),
+    SEASON_FILES_MISCOUNTED("season-files-miscounted", "streams.episodes", "a season's files counts an episode that isn't playable", streams = true),
+    EPISODE_WANTED("episode-wanted", "streams.episodes", "a stream source's episode is wanted", streams = true),
+    HLS_NOT_PLAYLIST("hls-not-playlist", "streams.film", "an HLS play's URL answers without #EXTM3U", streams = true),
+    DASH_NOT_MANIFEST("dash-not-manifest", "streams.film", "a DASH play's URL answers without <MPD", streams = true),
+    FILE_IGNORES_RANGE("file-ignores-range", "streams.film", "a file play answers a range with the whole file, 200", streams = true),
+    SHORT_EXPIRY("short-expiry", "streams.film", "a play's expiresIn is 599", streams = true),
+    FORBIDDEN_HEADER("forbidden-header", "streams.film", "a play's headers name Connection", streams = true),
+    NON_OWN_HTTP("non-own-http", "streams.film", "a play's URL is plain http on another address than the connector's", streams = true),
 }
 
 /**
@@ -165,6 +177,8 @@ class FakeSource(
     private val library: Boolean = true,
     /** The spec's revision it says it's written to: a later one than the kit knows is the kit's to say it can't judge. */
     private val revision: Int = if (streams) 2 else 1,
+    /** Headers its plays carry beside the one their URLs need (a `Referer`, an API version). */
+    private val playHeaders: Map<String, String> = emptyMap(),
     /** How soon it sends its events again after a failed delivery (spec §7: within a minute). */
     private val retry: Duration = 5.seconds,
     /**
@@ -251,7 +265,7 @@ class FakeSource(
                 (base + added[key].orEmpty()).filter { "$key/${it.id}" !in deleted || broken(Breakage.DELETE_KEEPS) }.map(::now)
             }
 
-        fun episodes(show: JsonObject) = if (stream) Data.streamEpisodes(show) else Data.episodes(show)
+        fun episodes(show: JsonObject) = if (stream) Data.streamEpisodes(show, broken(Breakage.EPISODE_WANTED)) else Data.episodes(show)
 
         private fun now(t: JsonObject): JsonObject {
             // A stream source's titles are never wanted (§6.7): get and stop don't reach them.
@@ -274,8 +288,10 @@ class FakeSource(
             add(Source("films", "movie", "Films", listOf("downloads", "deletes", "changes_quality", "finds_titles"), "/data/movies", Data.films()))
         }
         if (streams) {
-            add(Source("stream-films", "movie", "Streamed films", listOf("reads_ahead"), null, Data.streamFilms(broken(Breakage.STREAM_WANTED)), "stream"))
-            add(Source("stream-shows", "show", "Streamed shows", listOf("reads_ahead", "finds_titles"), null, Data.streamShows(), "stream"))
+            val filmPieces = listOf("reads_ahead") + if (broken(Breakage.STREAM_LIBRARY_PIECE)) listOf("downloads") else emptyList()
+            val root = if (broken(Breakage.STREAM_ROOTS)) "/data/streams" else null
+            add(Source("stream-films", "movie", "Streamed films", filmPieces, root, Data.streamFilms(broken(Breakage.STREAM_WANTED)), "stream"))
+            add(Source("stream-shows", "show", "Streamed shows", listOf("reads_ahead", "finds_titles"), root, Data.streamShows(broken(Breakage.SEASON_FILES_MISCOUNTED)), "stream"))
         }
     }.associateBy { it.key }
 
@@ -448,12 +464,19 @@ class FakeSource(
             post("downloads/control") {
                 action(call, "controls_downloads") { _, _, body -> if (body["item"] != null) notFound() else said("Downloads paused") }
             }
-            get("titles/{id}/stream") { piece(call, STREAMS) { s -> title(call, s)?.let { t -> stream(call, t.id, t["stream"]) } } }
-            get("episodes/{id}/stream") {
+            get("titles/{id}/play") {
+                piece(call, STREAMS) { s ->
+                    title(call, s)?.let { t ->
+                        val playable = t["playable"] ?: if (broken(Breakage.FILM_WITHOUT_PLAYABLE_PLAYS)) buildJsonObject { put("version", "${t.id}-a") } else null
+                        play(call, t.id, playable, film = true)
+                    }
+                }
+            }
+            get("episodes/{id}/play") {
                 piece(call, STREAMS) { s ->
                     val id = call.parameters["id"]?.toIntOrNull()
                     val episode = s.titles.flatMap { s.episodes(it) }.firstOrNull { it.id == id }
-                    if (episode == null) call.error(404, "not_found", "No such episode") else stream(call, episode.id, episode["stream"])
+                    if (episode == null) call.error(404, "not_found", "No such episode") else play(call, episode.id, episode["playable"], film = false)
                 }
             }
             get("events") {
@@ -510,16 +533,22 @@ class FakeSource(
 
     /** What its streams' URLs serve (spec §6.7): a tiny file answering ranges, a playlist and a manifest. */
     private fun io.ktor.server.routing.Routing.media() {
+        // A manifest moved, as on archive.org (there to another host): Couchdog follows it, here within the fake's own address.
+        get("/fake-media/moved/{name}") {
+            if (call.request.header(MEDIA_HEADER) != mediaSecret) return@get call.respondText("Not without the play's headers", ContentType.Text.Plain, HttpStatusCode.Forbidden)
+            call.response.header("Location", "/fake-media/${call.parameters["name"]}")
+            call.respond(HttpStatusCode.Found)
+        }
         get("/fake-media/{name}") {
-            if (call.request.header(MEDIA_HEADER) != mediaSecret) return@get call.respondText("Not without the stream's headers", ContentType.Text.Plain, HttpStatusCode.Forbidden)
+            if (call.request.header(MEDIA_HEADER) != mediaSecret) return@get call.respondText("Not without the play's headers", ContentType.Text.Plain, HttpStatusCode.Forbidden)
             val name = call.parameters["name"]!!
             when {
-                name.endsWith(".m3u8") -> call.respondText(Data.PLAYLIST, ContentType("application", "vnd.apple.mpegurl"))
-                name.endsWith(".mpd") -> call.respondText(Data.MANIFEST, ContentType("application", "dash+xml"))
+                name.endsWith(".m3u8") -> call.respondText(if (broken(Breakage.HLS_NOT_PLAYLIST)) "<html>Not here</html>" else Data.PLAYLIST, ContentType("application", "vnd.apple.mpegurl"))
+                name.endsWith(".mpd") -> call.respondText(if (broken(Breakage.DASH_NOT_MANIFEST)) "<html>Not here</html>" else Data.MANIFEST, ContentType("application", "dash+xml"))
                 name.endsWith(".mp4") || name.endsWith(".ts") -> {
                     val bytes = Data.MEDIA
                     val range = Regex("bytes=(\\d+)-(\\d*)").matchEntire(call.request.header("Range").orEmpty())
-                    if (range == null) return@get call.respondBytes(bytes, ContentType.Video.MP4)
+                    if (range == null || broken(Breakage.FILE_IGNORES_RANGE)) return@get call.respondBytes(bytes, ContentType.Video.MP4)
                     val from = range.groupValues[1].toInt()
                     val to = (range.groupValues[2].toIntOrNull() ?: (bytes.size - 1)).coerceAtMost(bytes.size - 1)
                     if (from > to) {
@@ -534,22 +563,38 @@ class FakeSource(
         }
     }
 
-    /** A film's or episode's `Stream` (§6.7), on its own address as the kit reached it; `not_found` with nothing to play. */
-    private suspend fun stream(call: ApplicationCall, id: Int, info: JsonElement?) {
-        val version = (info as? JsonObject)?.get("version")?.jsonPrimitive?.content ?: return call.error(404, "not_found", "Nothing to play of that now")
-        val form = Data.FORMS.getValue(id)
+    /**
+     * A film's or episode's `Play` (§6.7), `not_found` with nothing to play. A file's URL is relative to its own
+     * address; a playlist's absolute, on the address the kit reached it at; a manifest's moved, followed there.
+     */
+    private suspend fun play(call: ApplicationCall, id: Int, playable: JsonElement?, film: Boolean) {
+        val info = playable as? JsonObject ?: return call.error(404, "not_found", "Nothing to play of that now")
+        val version = info.getValue("version").jsonPrimitive.content
+        val form = Data.FORMS[id] ?: "file"
         // The address the kit reached it at (Host, or HTTP/2's :authority).
         val base = "$scheme://${call.request.host()}:${call.request.port()}"
-        val now = Instant.now().truncatedTo(ChronoUnit.SECONDS)
+        val name = "$id.${Data.EXTENSIONS.getValue(form)}"
+        val differs = if (film) broken(Breakage.STREAM_VERSION_DIFFERS) else broken(Breakage.EPISODE_VERSION_DIFFERS)
         call.json(buildJsonObject {
-            put("url", if (broken(Breakage.STREAM_URL_DEAD)) "$base/fake-media/gone" else "$base/fake-media/$id.${Data.EXTENSIONS.getValue(form)}")
+            put("url", when {
+                broken(Breakage.STREAM_URL_DEAD) -> "/fake-media/gone"
+                // Another host for the same server (localhost, reached as 127.0.0.1), over plain http.
+                broken(Breakage.NON_OWN_HTTP) -> "http://localhost:${call.request.port()}/fake-media/$name"
+                form == "file" -> "/fake-media/$name"
+                form == "dash" -> "/fake-media/moved/$name"
+                else -> "$base/fake-media/$name"
+            })
             put("form", form)
-            put("version", if (broken(Breakage.STREAM_VERSION_DIFFERS)) "$version-other" else version)
-            putJsonObject("headers") { put(MEDIA_HEADER, mediaSecret) }
+            put("version", if (differs) "$version-other" else version)
+            putJsonObject("headers") {
+                put(MEDIA_HEADER, mediaSecret)
+                playHeaders.forEach { (k, v) -> put(k, v) }
+                if (broken(Breakage.FORBIDDEN_HEADER)) put("Connection", "keep-alive")
+            }
             when {
-                broken(Breakage.STREAM_EXPIRED) -> put("expires", now.minusSeconds(60).toString())
+                broken(Breakage.SHORT_EXPIRY) -> put("expiresIn", 599)
                 // A file without one: 6 hours, as the spec allows.
-                form != "file" -> put("expires", now.plus(2, ChronoUnit.HOURS).toString())
+                form != "file" -> put("expiresIn", 7200)
             }
             (info["lengthMs"] as? JsonPrimitive)?.let { put("lengthMs", it) }
             if (form == "file") put("sizeBytes", Data.MEDIA.size)
@@ -558,7 +603,7 @@ class FakeSource(
 
     private fun handshake() = buildJsonObject {
         putJsonArray("protocol") { add(JsonPrimitive(1)) }
-        if (!broken(Breakage.HANDSHAKE_NO_REVISION)) put("revision", revision)
+        if (!broken(Breakage.HANDSHAKE_NO_REVISION)) put("revision", if (broken(Breakage.STREAM_REVISION_1)) 1 else revision)
         put("instance", instance)
         put("name", "Fake connector")
         putJsonArray("sources") {
@@ -1027,7 +1072,7 @@ class FakeSource(
         const val SENDER_TICK_MS = 20L
         const val LIBRARY = "(library)"
         const val STREAMS = "(streams)"
-        const val MEDIA_HEADER = "X-Fake-Stream"
+        const val MEDIA_HEADER = "X-Fake-Key"
 
         fun time(raw: String?): Instant? = raw?.takeIf { it.endsWith("Z") }?.let { runCatching { Instant.parse(it) }.getOrNull() }
     }
@@ -1154,11 +1199,11 @@ private object Data {
         put("id", id); put("kind", "movie"); putJsonObject("ids") { put("tmdb", "${71000 + id}") }
         put("wanted", false); put("hasFile", version != null); put("addedAt", "2026-12-01T18:00:00Z")
         putJsonObject("description") { put("name", name); put("year", year) }
-        version?.let { putJsonObject("stream") { put("version", it); put("lengthMs", 4000) } }
+        version?.let { putJsonObject("playable") { put("version", it); put("lengthMs", 4000) } }
     }
 
     /** A show with nothing to play yet, and one with two episodes to play and a third not yet. */
-    fun streamShows() = listOf(streamShow(20, "Signal Hill", 0), streamShow(22, "The Lamplighters", 2))
+    fun streamShows(miscounted: Boolean) = listOf(streamShow(20, "Signal Hill", 0), streamShow(22, "The Lamplighters", if (miscounted) 3 else 2))
 
     private fun streamShow(id: Int, name: String, playable: Int) = buildJsonObject {
         put("id", id); put("kind", "show"); putJsonObject("ids") { put("tvdb", "${310000 + id}") }
@@ -1168,21 +1213,21 @@ private object Data {
         putJsonObject("description") { put("name", name); put("year", 2025) }
     }
 
-    fun streamEpisodes(show: JsonObject): List<JsonObject> = (1..3).map { number ->
+    fun streamEpisodes(show: JsonObject, wanted: Boolean): List<JsonObject> = (1..3).map { number ->
         val id = show.id * 100 + number
         buildJsonObject {
-            put("id", id); put("title", show.id); put("season", 1); put("number", number); put("wanted", false)
+            put("id", id); put("title", show.id); put("season", 1); put("number", number); put("wanted", wanted && number == 3)
             putJsonObject("description") { put("name", "Episode $number") }
-            if (id in FORMS) putJsonObject("stream") { put("version", "$id-a"); put("lengthMs", 4000) }
+            if (id in FORMS) putJsonObject("playable") { put("version", "$id-a"); put("lengthMs", 4000) }
         }
     }
 
     /** What changed in each stream source as it was paired (§7). */
     fun streamEvents(): Map<String, List<JsonObject>> = mapOf(
-        "stream-films" to listOf(buildJsonObject { put("at", now.toString()); put("type", "streams_changed"); put("title", 7) }),
+        "stream-films" to listOf(buildJsonObject { put("at", now.toString()); put("type", "playable_changed"); put("title", 7) }),
         "stream-shows" to listOf(
-            buildJsonObject { put("at", now.toString()); put("type", "streams_changed"); put("title", 22); putJsonArray("episodes") { add(JsonPrimitive(2201)) } },
-            buildJsonObject { put("at", now.plusSeconds(1).toString()); put("type", "streams_changed"); put("title", 22); putJsonArray("episodes") { add(JsonPrimitive(2202)) } },
+            buildJsonObject { put("at", now.toString()); put("type", "playable_changed"); put("title", 22); putJsonArray("episodes") { add(JsonPrimitive(2201)) } },
+            buildJsonObject { put("at", now.plusSeconds(1).toString()); put("type", "playable_changed"); put("title", 22); putJsonArray("episodes") { add(JsonPrimitive(2202)) } },
         ),
     )
 

@@ -141,9 +141,13 @@ class Kit(private val options: Options, private val report: Report) {
         if (majors.second > REVISION) throw CannotRun("it's written to revision ${majors.second}, and this kit knows revision $REVISION: use a newer kit")
         (majors.first - 1).takeIf { it.isNotEmpty() }?.let { report.note("It also lists majors $it, which this kit doesn't check: use a newer kit for those") }
         val streams = handshake.objects("sources").filter { it.string("gives") == STREAM }
-        if (streams.isNotEmpty()) report.check("handshake.streams", "§3, §6.7", "Its stream sources are right_away, and it's written to revision 2 or later") {
-            for (s in streams) expect(s.string("speed") == "right_away") {
-                "${s.string("key")} gives a stream, and its speed is ${s.string("speed")}: a stream source's titles are ready as soon as they're listed, right_away (§6.7)"
+        if (streams.isNotEmpty()) report.check("handshake.streams", "§3, §6.7", "Its stream sources are right_away, list none of the library's pieces, and it's written to revision 2 or later") {
+            for (s in streams) {
+                expect(s.string("speed") == "right_away") {
+                    "${s.string("key")} gives a stream, and its speed is ${s.string("speed")}: a stream source's titles are ready as soon as they're listed, right_away (§6.7)"
+                }
+                val library = s.strings("pieces").filter { it in LIBRARY_PIECES }
+                expect(library.isEmpty()) { "${s.string("key")} gives a stream, and lists $library: a stream source lists only reads_ahead and finds_titles (§6.7)" }
             }
             expect(majors.second >= 2) { "it's written to revision ${majors.second}, and gives: stream comes in revision 2: a sender sends only what its revision defines (§1, §3)" }
         }
@@ -333,6 +337,12 @@ class Kit(private val options: Options, private val report: Report) {
 
         fun sourceIdOf(key: String) = "kit-$key"
 
+        /** The pieces only a source that brings files into the library lists: never a stream source (§6.7). */
+        val LIBRARY_PIECES = setOf(
+            "downloads", "replaces_copies", "searches_again", "deletes", "changes_quality", "chooses_episodes",
+            "fixes_stuck", "renames", "controls_downloads", "follows_tvdb",
+        )
+
         private val random = SecureRandom()
 
         fun randomToken(): String = ByteArray(32).also(random::nextBytes).let { Base64.getUrlEncoder().withoutPadding().encodeToString(it) }
@@ -345,9 +355,11 @@ class Kit(private val options: Options, private val report: Report) {
             "adopting an id (cannot_adopt), and pairing again from the same Couchdog replacing the old pairing (§5)",
             "a connector refusing a Couchdog certificate other than the one it pinned (§5)",
             "unknown_stream ending a stream, gone for events older than it keeps, and a new stream after pairing again (§7)",
-            "a stream source's refusals stream_limit and not_in_region, a stream's expires lasting 6 hours when it has none, its headers on what a playlist or manifest names, its subtitles, previews and tracks against the stream itself, and a version changing only when the stream does (§6.7)",
+            "a stream source's refusals play_limit, not_in_region and not_ready; a play lasting expiresIn; its headers on what a playlist or manifest names; its subtitles, previews and tracks against the stream itself (their addresses are checked, not fetched); positions the same within a version, and a version changing only when the stream does (§6.7)",
             "reads_ahead: a piece with no calls of its own, accepted as listed (§6.7)",
-            "the stream calls of a source that doesn't give a stream (Couchdog never sends them) (§6.7)",
+            "the play calls of a source that doesn't give a stream (Couchdog never sends them) (§6.7)",
+            "a pairing naming only some of its sources, answered for those alone (the kit names them all, and checks it's answered for exactly those) (§5)",
+            "adopting a stream source's id from the same Couchdog instance (§5)",
         )
     }
 }

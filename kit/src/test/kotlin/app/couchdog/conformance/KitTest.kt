@@ -25,9 +25,10 @@ class KitTest {
         eventsAge: kotlin.time.Duration = kotlin.time.Duration.ZERO,
         streams: Boolean = false,
         library: Boolean = true,
+        playHeaders: Map<String, String> = emptyMap(),
     ) = FakeSource(
         breakages, slow = 3.seconds, streams = streams, library = library, revision = revision ?: if (streams) 2 else 1,
-        retry = 50.milliseconds, pruned = pruned, eventsAge = eventsAge,
+        retry = 50.milliseconds, pruned = pruned, eventsAge = eventsAge, playHeaders = playHeaders,
     )
 
     /** A run that acts on nothing: a fake of stream sources alone has no titles to get. */
@@ -195,6 +196,23 @@ class KitTest {
         val report = run(fake(streams = true, library = false), https = true, options = noActing)
         assertEquals(0, report.failed, report.results.filter { it.outcome == Outcome.FAIL }.toString())
         assertEquals(listOf(Outcome.PASS), report.outcome("stream-shows.streams.episode"))
+    }
+
+    @Test
+    fun `a play's ordinary headers don't blank the report, and its secret one is never shown`() {
+        val lines = mutableListOf<String>()
+        val fake = fake(streams = true, library = false, playHeaders = mapOf("Referer" to "https://example.org/", "X-Api-Version" to "2"))
+        val started = fake.start()
+        try {
+            val report = Report { lines += it }
+            Kit(noActing(Options(started.address, fake.code, timeouts = quick)), report).run()
+            assertEquals(0, report.failed, report.results.filter { it.outcome == Outcome.FAIL }.toString())
+            val shown = lines.joinToString("\n") + report.json()
+            assertFalse("not shown)" in shown, "something was blanked as a secret")
+            assertTrue("checking episode 2201 of show 22" in shown, "the report lost its numbers")
+        } finally {
+            started.stop()
+        }
     }
 
     @Test
