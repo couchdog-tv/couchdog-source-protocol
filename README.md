@@ -24,9 +24,9 @@ The design and why it's shaped this way: `docs/sources.md`, section 5, in Couchd
 
 One command checks a running connector: it pairs with it as Couchdog does (the handshake, the code, the certificate
 over HTTPS), checks every core read of each source and the reads of every piece it lists (their shapes against
-`schemas/`, paging, `ids`, paths, the error table, timeouts), its events, its actions, its tokens, and unpairs. Each
-check names the section of `SPEC.md` it checks; the run ends with what passed and failed, and what the kit doesn't
-check yet.
+`schemas/`, paging, `ids`, paths, the error table, timeouts), its events, its actions, its own updates, its tokens,
+and unpairs. Each check names the section of `SPEC.md` it checks; the run ends with what passed and failed, and what
+the kit doesn't check yet.
 
 A **stream source** (`gives: stream`, revision 2) pairs with no folders, lists none of the library's pieces and is
 never asked for files: the kit checks that `get`, `stop`, `disk`, `imports` and `titles/{id}/files` answer
@@ -61,6 +61,17 @@ java -jar kit/build/libs/couchdog-conformance.jar --address http://localhost:878
   saying each as it does it. If `get` answers with another
   title than the one named, the run stops there. The title ends stopped, and with `--may-delete` deleted: only what
   the run got is undone.
+- **Its own updates** (§9, revision 4) are checked as its handshake's `update` says: with none, the kit notes that
+  it says nothing about them and checks nothing of §9. With `reports` or `updates_itself`, `GET /couchdog/v1/update`
+  must refuse a call without a token and answer the pairing's token with an `Update` that holds together (`behind`
+  only with a `latest`, and as `code` and `latestCode` say; a download's `done` at most its `total`); its `revision`
+  must be 4 or later. By default the kit never asks it to update. `--may-update` lets it `POST`
+  `/couchdog/v1/update` to a connector that `updates_itself`, **which restarts the connector**: the answer must come
+  within 30 s, `202` or `409`; while it gets its update the kit asks again every few seconds (up to `--update-wait`,
+  15 minutes by default), its download must only go forward and nothing may restart, and once it's `ready` the kit
+  asks again. After a `202` it must come back within 10 minutes, the same instance, newer or on the version before
+  with a `problem`; the kit says which. A `409` with nothing to get (up to date, `blocked`, a `problem`) is reported,
+  not failed.
 - **Where the connector reaches the kit**: by default this machine's address on the way to the connector, on any free
   port. A connector in a container on the same machine needs `--couchdog-address http://host.docker.internal:8797`
   (the kit listens on that port; `--listen` for another). `--couchdog-https` serves it over HTTPS with a certificate

@@ -61,6 +61,19 @@ fun Checking.valid(answer: Answer, target: String): JsonElement {
 fun Checking.validObject(answer: Answer, target: String): JsonObject = valid(answer, target).jsonObject
 
 /**
+ * [answer] has one of [statuses], a refusal among them (`409` answers an `Update` too, §9), and its body is a valid
+ * [target] object.
+ */
+fun Checking.validObject(answer: Answer, target: String, statuses: Set<Int>): JsonObject {
+    if (answer.status !in statuses) fail("$answer (${said(answer)}), expected ${statuses.joinToString(" or ")}")
+    isJson(answer)
+    val json = answer.json as? JsonObject ?: fail("$answer with a body that isn't a JSON object: ${quote(answer.text)}")
+    val problems = Schemas.problems(answer.text, target)
+    if (problems.isNotEmpty()) fail("${answer.method} ${answer.path}: not a valid $target: ${problems.joinToString("; ")}")
+    return json
+}
+
+/**
  * [answer] refuses with [error] and its status (§6.6), its body a valid `Error`. [alsoFine] names other errors
  * the spec allows here.
  */
@@ -98,6 +111,7 @@ fun JsonObject.ints(key: String): List<Int> = (get(key) as? JsonArray)?.map { e 
     (e as? JsonPrimitive)?.longOrNull?.takeIf { it in Int.MIN_VALUE..Int.MAX_VALUE }?.toInt() ?: throw CheckFailed("$key holds $e, not a 32-bit integer (§1)")
 }.orEmpty()
 fun JsonObject.obj(key: String): JsonObject? = get(key) as? JsonObject
+fun JsonObject.boolean(key: String): Boolean? = (get(key) as? JsonPrimitive)?.takeIf { !it.isString }?.contentOrNull?.toBooleanStrictOrNull()
 fun JsonObject.stringMap(key: String): Map<String, String> = obj(key)?.mapValues { it.value.jsonPrimitive.content }.orEmpty()
 
 /*

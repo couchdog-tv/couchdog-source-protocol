@@ -59,6 +59,7 @@ import java.time.temporal.ChronoUnit
 import java.util.Base64
 import java.util.UUID
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
@@ -75,6 +76,8 @@ enum class Breakage(
     val what: String,
     /** Broken in its stream sources: met by a fake of stream sources alone ([FakeSource]'s `streams`, no `library`). */
     val streams: Boolean = false,
+    /** Broken in how it updates itself: met only by a run that may ask it to (`--may-update`, §9). */
+    val updates: Boolean = false,
 ) {
     HANDSHAKE_NEEDS_TOKEN("handshake-needs-token", "handshake.answers", "the handshake asks for a token"),
     HANDSHAKE_NO_REVISION("handshake-no-revision", "handshake.answers", "the handshake leaves out revision"),
@@ -170,6 +173,14 @@ enum class Breakage(
     NON_OWN_HTTP("non-own-http", "streams.film", "a play's URL is plain http on another address than the connector's", streams = true),
     CREDIT_DIFFERS("credit-differs", "streams.film", "a film's credit in its play differs from its listing's", streams = true),
     CREDIT_ONLY_IN_PLAY("credit-only-in-play", "streams.film", "at revision 3, its films' credit and licence are in their plays and not their listings", streams = true),
+    UPDATE_REVISION_3("update-revision-3", "handshake.update", "its handshake says update, and revision 3"),
+    UPDATE_GET_NO_TOKEN("update-get-no-token", "update.no-token", "GET /couchdog/v1/update answers without a token"),
+    UPDATE_INVALID("update-invalid", "update.get", "its Update has no version"),
+    UPDATE_BEHIND_WITHOUT_LATEST("update-behind-without-latest", "update.consistent", "its Update says behind, with no latest"),
+    UPDATE_SLOW_POST("update-slow-post", "update.post", "POST /couchdog/v1/update takes longer than 30 s", updates = true),
+    UPDATE_DONE_BACKWARDS("update-done-backwards", "update.download", "its download's done goes backwards", updates = true),
+    UPDATE_RESTARTS_ON_409("update-restarts-on-409", "update.download", "having answered 409, it restarts into its update as soon as it has it", updates = true),
+    UPDATE_NEVER_BACK("update-never-back", "update.back", "it answers 202, restarts, and never comes back", updates = true),
 }
 
 /**
@@ -185,7 +196,7 @@ class FakeSource(
     private val streams: Boolean = false,
     private val library: Boolean = true,
     /** The spec's revision it says it's written to: a later one than the kit knows is the kit's to say it can't judge. */
-    private val revision: Int = 3,
+    private val revision: Int = 4,
     /** Headers its plays carry beside the one their URLs need (a `Referer`, an API version). */
     private val playHeaders: Map<String, String> = emptyMap(),
     /** Whether its streamed shows have anything to play yet: without, every season's files is 0, which is honest (§6.7). */
@@ -201,6 +212,13 @@ class FakeSource(
     private val eventsAge: Duration = Duration.ZERO,
     /** Its health says it needs setting up (revision 2): it works, and needs an account from the household. Not a breakage. */
     private val needsSetup: Boolean = false,
+    /** What its handshake says about its own updates (revision 4, §9): `updates_itself`, `reports`, or null for nothing. */
+    private val update: String? = "updates_itself",
+    /** Whether it's a release behind: without, it's up to date, and asked to update has nothing to do. */
+    private val behind: Boolean = true,
+    /** How long getting its update takes, once asked, and how long it's away restarting into it. */
+    private val updateTakes: Duration = 10.seconds,
+    private val restartTakes: Duration = 3.seconds,
 ) {
     private fun broken(b: Breakage) = b in breakages
 
@@ -322,25 +340,68 @@ class FakeSource(
         fun stop() = stopping()
     }
 
+    /** Where it's served, kept so a restart (§9) comes back at the same address with the same certificate. */
+    private var host = "127.0.0.1"
+    private var port = 0
+    private var keys: KeyStore? = null
+    private val serving = Any()
+    private var server: EmbeddedServer<*, *>? = null
+
     /** Serves it on [port] (0: any free one), over HTTPS with a certificate of its own when [https]. */
     fun start(port: Int = 0, https: Boolean = false, host: String = "127.0.0.1"): Started {
-        val keys: KeyStore? = if (https) buildKeyStore { certificate("fake") { password = PASSWORD; domains = listOf("localhost") } } else null
-        val server = embeddedServer(Netty, configure = {
-            if (keys == null) {
-                connector { this.port = port; this.host = host }
-            } else {
-                sslConnector(keys, "fake", { PASSWORD.toCharArray() }, { PASSWORD.toCharArray() }) { this.port = port; this.host = host }
-            }
-        }) { routing { routes(); media() } }
-        server.start(wait = false)
-        val bound = runBlocking { server.engine.resolvedConnectors().first().port }
+        keys = if (https) buildKeyStore { certificate("fake") { password = PASSWORD; domains = listOf("localhost") } } else null
+        this.host = host
+        this.port = port
+        val bound = serve()
+        this.port = bound
         val shownHost = if (host == "0.0.0.0") "localhost" else host
         val check = keys?.let { certificateCheck((it.getCertificate("fake") as X509Certificate).encoded) }
         scheme = if (https) "https" else "http"
         return Started("${if (https) "https" else "http"}://$shownHost:$bound", check) {
-            closed = true
-            server.stop(0, 0)
+            synchronized(serving) {
+                closed = true
+                server?.stop(0, 0)
+                server = null
+            }
         }
+    }
+
+    /** Starts its server at [host] and [port], and says the port it's bound to. */
+    private fun serve(): Int = synchronized(serving) {
+        val keys = keys
+        val started = embeddedServer(Netty, configure = {
+            if (keys == null) {
+                connector { this.port = this@FakeSource.port; this.host = this@FakeSource.host }
+            } else {
+                sslConnector(keys, "fake", { PASSWORD.toCharArray() }, { PASSWORD.toCharArray() }) { this.port = this@FakeSource.port; this.host = this@FakeSource.host }
+            }
+        }) { routing { routes(); media() } }
+        started.start(wait = false)
+        server = started
+        runBlocking { started.engine.resolvedConnectors().first().port }
+    }
+
+    /**
+     * Restarts into [release] after [after], as a connector switching to its update does (§9): its server stops, and
+     * after [restartTakes] serves again, the same instance with its pairings, now running [release]. Broken to, it
+     * never comes back.
+     */
+    private fun restart(release: Release, after: Duration) {
+        Thread({
+            Thread.sleep(after.inWholeMilliseconds)
+            synchronized(serving) {
+                if (closed) return@Thread
+                server?.stop(0, 0)
+                server = null
+            }
+            synchronized(lock) {
+                running = release
+                downloadFrom = null
+            }
+            if (broken(Breakage.UPDATE_NEVER_BACK)) return@Thread
+            Thread.sleep(restartTakes.inWholeMilliseconds)
+            if (!closed) serve()
+        }, "fake-source-restart").apply { isDaemon = true; start() }
     }
 
     private fun io.ktor.server.routing.Routing.routes() {
@@ -349,6 +410,11 @@ class FakeSource(
             call.json(handshake())
         }
         post("/couchdog/pair") { pair(call) }
+        get("/couchdog/v1/update") {
+            if (update == null || !paired(call) && !broken(Breakage.UPDATE_GET_NO_TOKEN)) return@get call.error(if (update == null) 404 else 401, if (update == null) "not_found" else "unauthorized")
+            call.json(updateNow())
+        }
+        post("/couchdog/v1/update") { askedToUpdate(call) }
         delete("/couchdog/pair") {
             val token = call.bearer()
             val removed = synchronized(lock) {
@@ -625,9 +691,16 @@ class FakeSource(
 
     private fun handshake() = buildJsonObject {
         putJsonArray("protocol") { add(JsonPrimitive(1)) }
-        if (!broken(Breakage.HANDSHAKE_NO_REVISION)) put("revision", if (broken(Breakage.STREAM_REVISION_1)) 1 else revision)
+        val says = when {
+            broken(Breakage.STREAM_REVISION_1) -> 1
+            broken(Breakage.UPDATE_REVISION_3) -> 3
+            else -> revision
+        }
+        if (!broken(Breakage.HANDSHAKE_NO_REVISION)) put("revision", says)
         put("instance", instance)
         put("name", "Fake connector")
+        // A sender sends only what its revision defines (§1): update is revision 4's.
+        if (update != null && (revision >= 4 || broken(Breakage.UPDATE_REVISION_3))) put("update", update)
         putJsonArray("sources") {
             sources.values.forEach { s ->
                 add(buildJsonObject {
@@ -639,6 +712,74 @@ class FakeSource(
                 })
             }
         }
+    }
+
+    // Its own updates (§9): it runs 1.4.0 and has heard of 1.5.0 (unless it isn't [behind]). Asked to update, it gets
+    // 1.5.0 over [updateTakes]; asked again once it has it, it answers 202 and restarts into it.
+
+    private class Release(val version: String, val code: Int)
+
+    @Volatile private var running = if (behind) OLDER else NEWER
+
+    /** When it started getting its update, once asked. */
+    private var downloadFrom: kotlin.time.TimeMark? = null
+
+    /** Whether it was ever asked to update (`POST /couchdog/v1/update`): without --may-update, the kit never asks. */
+    @Volatile var updateAsked = false
+        private set
+
+    /** Which version it runs now, as `Update.version` says. */
+    val version: String get() = running.version
+
+    private fun paired(call: ApplicationCall) = call.bearer().let { token -> synchronized(lock) { pairings.any { it.token == token } } }
+
+    /** Its download, while it gets or holds an update it hasn't switched to. */
+    private fun downloadNow(): JsonObject? = synchronized(lock) {
+        val from = downloadFrom ?: return null
+        if (running == NEWER) return null
+        val part = (from.elapsedNow() / updateTakes).coerceIn(0.0, 1.0)
+        // Broken to restart by itself, it never says it's ready: it goes as soon as it has it.
+        if (part >= 1.0 && !broken(Breakage.UPDATE_RESTARTS_ON_409)) return buildJsonObject { put("state", "ready") }
+        val done = (UPDATE_BYTES * part).toLong()
+        buildJsonObject {
+            put("state", "downloading")
+            put("done", if (broken(Breakage.UPDATE_DONE_BACKWARDS)) UPDATE_BYTES - done else done)
+            put("total", UPDATE_BYTES)
+        }
+    }
+
+    private fun updateNow() = buildJsonObject {
+        val running = running
+        if (!broken(Breakage.UPDATE_INVALID)) put("version", running.version)
+        put("code", running.code)
+        if (!broken(Breakage.UPDATE_BEHIND_WITHOUT_LATEST)) {
+            put("latest", NEWER.version)
+            put("latestCode", NEWER.code)
+        }
+        put("behind", running != NEWER)
+        downloadNow()?.let { put("download", it) }
+    }
+
+    /** `POST /couchdog/v1/update` (§9): `202` and a restart once it has its update, else `409`, getting it if behind. */
+    private suspend fun askedToUpdate(call: ApplicationCall) {
+        if (!paired(call)) return call.error(401, "unauthorized")
+        if (update != "updates_itself") return call.error(501, "unsupported", "It can't be asked to update")
+        updateAsked = true
+        if (broken(Breakage.UPDATE_SLOW_POST)) delay(slow)
+        val switching = synchronized(lock) {
+            when {
+                running == NEWER -> false
+                downloadFrom == null -> {
+                    downloadFrom = kotlin.time.TimeSource.Monotonic.markNow()
+                    if (broken(Breakage.UPDATE_RESTARTS_ON_409)) restart(NEWER, after = updateTakes)
+                    false
+                }
+                else -> downloadNow()?.string("state") == "ready"
+            }
+        }
+        call.respondText(updateNow().toString(), contentType(), if (switching) HttpStatusCode.Accepted else HttpStatusCode.Conflict)
+        // Once its answer is out.
+        if (switching) restart(NEWER, after = RESTART_AFTER)
     }
 
     // Pairing (§5).
@@ -1116,6 +1257,10 @@ class FakeSource(
         const val LIBRARY = "(library)"
         const val STREAMS = "(streams)"
         const val MEDIA_HEADER = "X-Fake-Key"
+        val OLDER = Release("1.4.0", 14)
+        val NEWER = Release("1.5.0", 15)
+        const val UPDATE_BYTES = 34_000_000L
+        val RESTART_AFTER = 100.milliseconds
 
         fun time(raw: String?): Instant? = raw?.takeIf { it.endsWith("Z") }?.let { runCatching { Instant.parse(it) }.getOrNull() }
     }
