@@ -63,8 +63,9 @@ a connector is recognised on the network. It says nothing secret. Answer: `hands
   Couchdog sends a connector only what its revision defines.
 - **Revision 2** adds sources that give a stream Couchdog's own player plays (§6.7): `gives: stream`, a film's or
   episode's `playable`, the play calls, the `reads_ahead` piece, the `playable_changed` event and the errors
-  `play_limit` and `not_in_region`; and `follow` with absent or empty `seasons` following a show with nothing wanted
-  (§6.2).
+  `play_limit` and `not_in_region`; `follow` with absent or empty `seasons` following a show with nothing wanted
+  (§6.2); `seasons: "all"` and `future` for `get` and `follow`, with the `follows_future` piece (§6.1); the health
+  state `needs_setup` (§8); and where connectors listen and how they're found (§5).
 - **Older Couchdogs**: a Couchdog names in its pairing request only the sources it will use, and the connector answers
   only those (§5). A revision-1 Couchdog never names a stream source (a `gives` it doesn't know isn't used, §1), so it
   never sees `"roots": []`.
@@ -92,6 +93,11 @@ a connector is recognised on the network. It says nothing secret. Answer: `hands
 
 A connector can be paired with several Couchdogs (a test server and the household's), each pairing apart, and a
 Couchdog with several connectors.
+
+**Finding connectors.** A connector listens by default on port 8789 for HTTP and 8790 for HTTPS (another can be set),
+and may advertise itself by mDNS/DNS-SD as `_couchdog-source._tcp`, with TXT records `name=` (its name, as in its
+handshake) and `tls=0|1` (whether that port is HTTPS). So a client can find any connector without knowing which
+program it is, then ask its handshake. The conformance kit checks none of this: it's given the address.
 
 1. **The connector shows a code**: 6 digits, valid for 10 minutes, used once, in its log and on its own page. Where
    it's reached over HTTPS it also shows its certificate's **check**: the first 8 characters of the SHA-256 of its
@@ -175,10 +181,15 @@ Under `/couchdog/v1/sources/{sourceId}/`. Schemas: `calls.json` (named below by 
   here and its `imported` event (§7) carry the same time, to the millisecond: however each is written (§1), they read
   as the same instant, and a source that keeps finer times keeps them, but an import is known by its time truncated
   to the millisecond. Couchdog knows an import it already told by its source, title, episode and that time.
-- **`get`** names the title by `ids`. `seasons` are the ones asked for (Couchdog has already decided how many). With
-  `episode`, `seasons` is exactly one season and only that episode is asked for. `shown` is how Couchdog showed the
+- **`get`** names the title by `ids`. `seasons` are the ones asked for (Couchdog has already decided how many): a list
+  of season numbers, or from revision 2 the string `"all"`, every regular season the source's catalogue lists now
+  (specials, season 0, only when listed as a number). From revision 2, `future: true` also wants the seasons that come
+  out later; a source offers it only when its handshake lists the `follows_future` piece, and without it `future:
+  true` is `unsupported` and nothing is done (where §6.4's order checks for the call). Nothing is implied by leaving a
+  field out: no `seasons` (or an empty list) wants no season, and no `future` wants none to come. With `episode`,
+  `seasons` is exactly one season and only that episode is asked for. `shown` is how Couchdog showed the
   episode, for a source that wants it. The answer: the source's `title` id; the `episodes` it now wants (ids; empty for
-  a film); and `claim`, what this request added: `seasons` newly wanted, `alreadyHere` (everything asked for was
+  a film); and `claim`, what this request added: `seasons` newly wanted (as numbers, for `"all"` too), `alreadyHere` (everything asked for was
   already on disk) and `alreadyWanted` (it was already being got). `said` is optional words for the person. Asked
   again for what it already wants, it claims nothing new: `seasons` empty, and `alreadyWanted` or `alreadyHere`.
 - **`stop`** stops getting the title (with `season`, that season): it's no longer `wanted`, and what's on disk stays.
@@ -201,10 +212,12 @@ Under `/couchdog/v1/sources/{sourceId}/`. Schemas: `calls.json` (named below by 
 | `renames` | `POST titles/{id}/rename` `Rename` → `Said` |
 | `controls_downloads` | `POST downloads/control` `Control` → `Said` |
 | `follows_tvdb` | `GET lookup?tvdb=` → `FoundList`; `POST follow` `Follow` → `GetAnswer` (a show by TheTVDB's numbering, specials included) |
+| `follows_future` | no calls of its own: `future: true` in `POST get` and `POST follow` (revision 2) |
 
 `Said` is `{said, details?}`: words for the person, and anything worth passing on. A source without a piece answers
 its calls `unsupported`. `GET lookup` is two pieces' call, told apart by its query: with `q`, it's `finds_titles`'s;
-with `tvdb`, `follows_tvdb`'s. `follow`'s `seasons` are the ones wanted. From revision 2, absent or empty, the show is
+with `tvdb`, `follows_tvdb`'s. `follow`'s `seasons` are the ones wanted, a list or `"all"`, and its `future` is as
+`get`'s (§6.1). From revision 2, absent or empty, the show is
 followed with nothing wanted, and a show already followed keeps what it wants (nothing is unwanted); to a revision-1
 connector, Couchdog sends `seasons: []` explicitly.
 
@@ -391,7 +404,9 @@ show source's `imported` event always lists its `episodes`, one for each episode
 ## 8. Health
 
 `GET health` → `Health`: `state` is `fine`, `problems` (with `said`: its own words for each, "the provider refused
-the password") or `cannot_tell`. A source that `cannot_tell` may still serve titles and plays (§6.7) from what it last
+the password"), `cannot_tell`, or from revision 2 `needs_setup`: it works, but can't do its job until the household
+gives it something (an account, a key), with `said` saying what in plain words. A reader that doesn't know
+`needs_setup` takes it as `problems`. A source that `cannot_tell` may still serve titles and plays (§6.7) from what it last
 read. `reachesCouchdog` is false when its events can't be delivered (Couchdog not answering,
 or refusing its token). `eventsSent` is the last number it has written in each of its streams, by stream id, so
 Couchdog can tell when events are waiting. Couchdog adds "not answering" itself when a source doesn't answer within

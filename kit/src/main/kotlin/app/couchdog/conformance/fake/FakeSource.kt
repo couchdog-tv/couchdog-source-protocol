@@ -129,6 +129,8 @@ enum class Breakage(
     SHOW_IMPORT_NO_EPISODES("show-import-no-episodes", "events.delivery", "a show's imported events list no episodes"),
     SINCE_EXCLUSIVE("since-exclusive", "imports.since", "imports leaves out an import at exactly since"),
     PRUNES_YOUNG("prunes-young", "events.kept", "it no longer keeps its first 50 events, written minutes ago"),
+    ALL_TAKES_SPECIALS("all-takes-specials", "act.get.all", "seasons \"all\" wants the specials too"),
+    FUTURE_WITHOUT_PIECE("future-without-piece", "actions.future", "the films take future though they don't list follows_future"),
     NO_TEST_EVENT("no-test-event", "events.test", "events/test answers, and writes no event"),
     KEY_NOT_REQUIRED("key-not-required", "actions.key-missing", "actions need no Idempotency-Key"),
     LONG_KEY_ACCEPTED("long-key-accepted", "actions.key-too-long", "an Idempotency-Key over 64 characters is taken"),
@@ -177,7 +179,7 @@ class FakeSource(
     private val streams: Boolean = false,
     private val library: Boolean = true,
     /** The spec's revision it says it's written to: a later one than the kit knows is the kit's to say it can't judge. */
-    private val revision: Int = if (streams) 2 else 1,
+    private val revision: Int = 2,
     /** Headers its plays carry beside the one their URLs need (a `Referer`, an API version). */
     private val playHeaders: Map<String, String> = emptyMap(),
     /** Whether its streamed shows have anything to play yet: without, every season's files is 0, which is honest (§6.7). */
@@ -191,6 +193,8 @@ class FakeSource(
     private val pruned: Int = 0,
     /** How long ago by its clock its first events were written (the shows' busy spell): past 7 days, pruning them is right. */
     private val eventsAge: Duration = Duration.ZERO,
+    /** Its health says it needs setting up (revision 2): it works, and needs an account from the household. Not a breakage. */
+    private val needsSetup: Boolean = false,
 ) {
     private fun broken(b: Breakage) = b in breakages
 
@@ -285,7 +289,7 @@ class FakeSource(
     private val sources: Map<String, Source> = buildList {
         if (library) {
             add(Source(
-                "shows", "show", "Shows", listOf("downloads", "follows_tvdb", "chooses_episodes", "searches_again", "renames"), "/data/tv",
+                "shows", "show", "Shows", listOf("downloads", "follows_tvdb", "chooses_episodes", "searches_again", "renames", "follows_future"), "/data/tv",
                 Data.shows(broken(Breakage.WRONG_KIND)),
             ))
             add(Source("films", "movie", "Films", listOf("downloads", "deletes", "changes_quality", "finds_titles"), "/data/movies", Data.films()))
@@ -400,7 +404,8 @@ class FakeSource(
                     if (broken(Breakage.SLOW_HEALTH)) delay(slow)
                     val reaches = synchronized(lock) { stream.reaches }
                     call.json(buildJsonObject {
-                        put("state", "fine")
+                        put("state", if (needsSetup) "needs_setup" else "fine")
+                        if (needsSetup) putJsonArray("said") { add(JsonPrimitive("Add your provider's account on the connector's page")) }
                         put("reachesCouchdog", reaches || broken(Breakage.REACHES_ALWAYS))
                         putJsonObject("eventsSent") { put(stream.id, lastSeq(stream) + if (broken(Breakage.EVENTS_SENT_WRONG)) 1 else 0) }
                     })
@@ -614,7 +619,8 @@ class FakeSource(
                 add(buildJsonObject {
                     val speed = if (s.stream && !broken(Breakage.STREAM_SPEED_LATER)) "right_away" else "later"
                     put("key", s.key); put("kind", s.kind); put("name", s.name); put("speed", speed); put("gives", s.gives)
-                    put("pieces", JsonArray(s.pieces.map(::JsonPrimitive)))
+                    // A sender sends only what its revision defines (§1): follows_future is revision 2's.
+                    put("pieces", JsonArray(s.pieces.filter { revision >= 2 || it != "follows_future" }.map(::JsonPrimitive)))
                     putJsonArray("setup") {}
                 })
             }
@@ -751,6 +757,11 @@ class FakeSource(
         val text = call.receiveText()
         val body = if (text.isBlank()) JsonObject(emptyMap()) else runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull()
             ?: return@withStream call.error(400, "bad_request", "The body isn't a JSON object")
+        // future: true is follows_future's, checked with the call (§6.1, §6.4's order).
+        val wantsFuture = (body["future"] as? JsonPrimitive)?.content == "true"
+        if (wantsFuture && "follows_future" !in s.pieces && !broken(Breakage.FUTURE_WITHOUT_PIECE)) {
+            return@withStream call.error(501, "unsupported", "${s.name} can't follow seasons to come")
+        }
         val what = "${call.request.local.method.value} ${call.request.local.uri.substringBefore('?')}"
         val id = "${stream.id} $key"
         if (key != null) {
@@ -795,7 +806,12 @@ class FakeSource(
 
     /** `get` (and `follow`): wants what's asked, and claims only what it didn't want before (spec §6.1). */
     private fun get(s: Source, body: JsonObject): Reply {
-        val seasons = body["seasons"]?.jsonArray?.map { it.jsonPrimitive.int }.orEmpty()
+        val asked = body["seasons"]
+        val all = (asked as? JsonPrimitive)?.content == "all"
+        val listed = (asked as? JsonArray)?.map { it.jsonPrimitive.int }.orEmpty()
+        // "all": every regular season it lists now; specials only when asked for by number (§6.1).
+        fun seasonsOf(t: JsonObject) = if (!all) listed else
+            t["seasons"]?.jsonArray?.map { it.jsonObject.getValue("number").jsonPrimitive.int }?.filter { it > 0 || broken(Breakage.ALL_TAKES_SPECIALS) }.orEmpty()
         val episode = (body["episode"] as? JsonPrimitive)?.content?.toIntOrNull()
         // Not kept yet: found in its catalogue, and added, wanting only the seasons asked for.
         val kept = byIds(s, body)
@@ -810,12 +826,13 @@ class FakeSource(
             }
             synchronized(lock) {
                 added.getOrPut(s.key) { mutableListOf() } += c
-                c["seasons"]?.jsonArray?.map { it.jsonObject.getValue("number").jsonPrimitive.int }?.filter { it !in seasons }
+                c["seasons"]?.jsonArray?.map { it.jsonObject.getValue("number").jsonPrimitive.int }?.filter { it !in seasonsOf(c) }
                     ?.forEach { unwanted += "${s.key}/${c.id}/$it" }
             }
             s.titles.first { it.id == c.id }
         }
         val isNew = kept == null
+        val seasons = seasonsOf(t)
         val (newly, before) = synchronized(lock) {
             val wantedBefore = !isNew && "${s.key}/${t.id}" !in unwanted && seasons.all { "${s.key}/${t.id}/$it" !in unwanted }
             val newly = when {
@@ -1107,7 +1124,11 @@ private object Data {
     fun catalogue(kind: String): List<JsonObject> = if (kind == "movie") {
         listOf(JsonObject(film(40, "Borrowed Light", 2019) - "file" - "fileAddedAt" + ("hasFile" to JsonPrimitive(false))))
     } else {
-        listOf(JsonObject(show(55, "Low Tide", mapOf("tvdb" to "300055", "tmdb" to "90055")) + ("hasFile" to JsonPrimitive(false)) + ("files" to JsonPrimitive(0))))
+        val show = show(55, "Low Tide", mapOf("tvdb" to "300055", "tmdb" to "90055"))
+        // With specials (season 0), which "all" leaves out.
+        val specials = buildJsonObject { put("number", 0); put("wanted", false); put("files", 0); put("aired", 2); put("total", 2) }
+        val seasons = JsonArray(listOf(specials) + show.getValue("seasons").jsonArray)
+        listOf(JsonObject(show + ("hasFile" to JsonPrimitive(false)) + ("files" to JsonPrimitive(0)) + ("seasons" to seasons)))
     }
 
     private fun show(id: Int, name: String, ids: Map<String, String>) = buildJsonObject {

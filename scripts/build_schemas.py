@@ -41,6 +41,10 @@ TOKEN = {"type": "string", "minLength": 32}
 KEY = {"type": "string", "pattern": "^[a-z0-9-]+$"}
 
 
+# Seasons asked for: their numbers, or (revision 2) "all", every regular season the catalogue lists now.
+SEASONS = {"oneOf": [{"type": "array", "items": {"type": "integer", "minimum": 0}, "uniqueItems": True}, {"const": "all"}]}
+
+
 def enum(*values):
     return {"type": "string", "enum": list(values)}
 
@@ -78,7 +82,8 @@ types = {
     "Speed": enum("right_away", "later"),
     "Gives": enum("library_file", "place_to_watch", "stream"),
     "Piece": enum("downloads", "replaces_copies", "searches_again", "deletes", "changes_quality", "chooses_episodes",
-                  "finds_titles", "fixes_stuck", "renames", "controls_downloads", "follows_tvdb", "reads_ahead"),
+                  "finds_titles", "fixes_stuck", "renames", "controls_downloads", "follows_tvdb", "reads_ahead",
+                  "follows_future"),
     "SetupField": obj({"key": S1, "label": S1, "secret": B, "optional": B}, ["key", "label"]),
     "Description": obj({"name": S1, "year": I, "overview": S, "rating": S, "network": S, "runtimeMinutes": N0,
                         "released": DATE, "firstAired": DATE, "genres": arr(S1), "poster": URL, "backdrop": URL},
@@ -158,10 +163,10 @@ calls = {
     "Episodes": obj({"episodes": arr(t("Episode"))}, ["episodes"]),
     "ShowOf": obj({"title": ID}, ["title"]),
     "GetRequest": {
-        **obj({"ids": t("Ids"), "seasons": arr(N0, uniqueItems=True), "episode": N0,
+        **obj({"ids": t("Ids"), "seasons": SEASONS, "future": B, "episode": N0,
                "shown": t("EpisodeDescription")}, ["ids"]),
         "if": {"required": ["episode"]},
-        "then": {"required": ["seasons"], "properties": {"seasons": {"minItems": 1, "maxItems": 1}}},
+        "then": {"required": ["seasons"], "properties": {"seasons": {"type": "array", "minItems": 1, "maxItems": 1}}},
     },
     "GetAnswer": obj({"title": ID, "episodes": arr(ID),
                       "claim": obj({"seasons": arr(N0), "alreadyHere": B, "alreadyWanted": B},
@@ -170,7 +175,7 @@ calls = {
     "StopRequest": obj({"ids": t("Ids"), "season": N0}, ["ids"]),
     "Disk": obj({"freeBytes": N0, "totalBytes": N0}, ["freeBytes", "totalBytes"]),
     "Imports": obj({"imports": arr(t("Import"))}, ["imports"]),
-    "Health": obj({"state": enum("fine", "problems", "cannot_tell"), "said": arr(S1), "reachesCouchdog": B,
+    "Health": obj({"state": enum("fine", "problems", "cannot_tell", "needs_setup"), "said": arr(S1), "reachesCouchdog": B,
                    "eventsSent": {"type": "object", "additionalProperties": N0}}, ["state"]),
     "UpcomingList": obj({"upcoming": arr(t("Upcoming"))}, ["upcoming"]),
     "Files": obj({"files": arr(t("File"))}, ["files"]),
@@ -191,7 +196,7 @@ calls = {
     "Fix": obj({"action": enum("import", "remove")}, ["action"]),
     "Rename": obj({"apply": B}),
     "Control": obj({"action": enum("pause", "resume"), "item": ID}, ["action"]),
-    "Follow": obj({"ids": t("Ids"), "seasons": arr(N0)}, ["ids"]),
+    "Follow": obj({"ids": t("Ids"), "seasons": SEASONS, "future": B}, ["ids"]),
     # GET titles/{id}/play and GET episodes/{id}/play (SPEC §6.7).
     "Play": obj({
         "url": PLAY_URL,

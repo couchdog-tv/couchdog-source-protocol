@@ -55,7 +55,8 @@ java -jar kit/build/libs/couchdog-conformance.jar --address http://localhost:879
   connector that mistook its item would pause every download. `--may-act --act-on films:tmdb:603` lets it act on the
   titles named, and nothing else, and only when the source doesn't keep or want them yet (else it stops, touching
   nothing): `get` (and again), the pieces' harmless actions (a search of season 1 for a show, a rename preview, the
-  quality it has, a season chosen as it is), then `stop`, saying each as it does it. If `get` answers with another
+  quality it has, a season chosen as it is; for a show at revision 2, `seasons: "all"` and `future`), then `stop`,
+  saying each as it does it. If `get` answers with another
   title than the one named, the run stops there. The title ends stopped, and with `--may-delete` deleted: only what
   the run got is undone.
 - **Where the connector reaches the kit**: by default this machine's address on the way to the connector, on any free
