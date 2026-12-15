@@ -355,6 +355,7 @@ class Kit(private val options: Options, private val report: Report) {
             "finding connectors: their default ports (8789, 8790) and mDNS advertising (§5); the kit is given the address",
             "the actions that need a download in flight or files to act on: replace, delete-files, fix and follow (§6.2)",
             "controls_downloads: never sent, since a connector that mistook its item would pause every download, and a run can't learn an item of its own (§6.2)",
+            "not_ready and too_many never kept under their key: the kit can't make a source not ready or busy (§6.4)",
             "in_progress when the source is slow (the kit accepts it, or the first answer, for the same key sent twice at once), and keys kept 24 hours (§6.4)",
             "a code expiring after 10 minutes, a new code after 5 wrong ones, and at most 20 wrong codes an hour (§5)",
             "adopting an id (cannot_adopt), and pairing again from the same Couchdog replacing the old pairing (§5)",

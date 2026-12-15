@@ -132,6 +132,8 @@ enum class Breakage(
     ALL_TAKES_SPECIALS("all-takes-specials", "act.get.all", "seasons \"all\" wants the specials too"),
     ALL_TAKES_UNAIRED("all-takes-unaired", "act.get.all", "seasons \"all\" wants an announced season with nothing aired"),
     STOP_KEEPS_FUTURE("stop-keeps-future", "act.stop", "stop leaves the title following the seasons to come"),
+    UNSUPPORTED_AFTER_KEY("unsupported-after-key", "actions.unsupported-first", "unsupported is answered inside the key's handling, so the same key with another body is a conflict"),
+    FORBIDDEN_AFTER_KEY("forbidden-after-key", "actions.forbidden-first", "an action for an unpaired source checks the key before the token's sources"),
     FUTURE_WITHOUT_PIECE("future-without-piece", "actions.future", "the films take future though they don't list follows_future"),
     NO_TEST_EVENT("no-test-event", "events.test", "events/test answers, and writes no event"),
     KEY_NOT_REQUIRED("key-not-required", "actions.key-missing", "actions need no Idempotency-Key"),
@@ -755,13 +757,19 @@ class FakeSource(
 
     private fun notFound() = if (broken(Breakage.ACTION_NOT_FOUND_SAID)) said("Done") else Reply(404, errorBody("not_found", "Nothing like that here"))
 
-    private suspend fun action(call: RoutingCall, piece: String?, act: suspend (Source, Stream, JsonObject) -> Reply) = withStream(call) { s, stream ->
+    private suspend fun action(call: RoutingCall, piece: String?, act: suspend (Source, Stream, JsonObject) -> Reply) {
+        // Broken: the key looked at before whether the token reaches this source (§6.4's order).
+        if (broken(Breakage.FORBIDDEN_AFTER_KEY) && call.request.header("Idempotency-Key") == null) return call.error(400, "bad_request", "No Idempotency-Key")
+        actionOf(call, piece, act)
+    }
+
+    private suspend fun actionOf(call: RoutingCall, piece: String?, act: suspend (Source, Stream, JsonObject) -> Reply) = withStream(call) { s, stream ->
         val key = call.request.header("Idempotency-Key")
         if (key == null && !broken(Breakage.KEY_NOT_REQUIRED)) return@withStream call.error(400, "bad_request", "No Idempotency-Key")
         if (key != null && key.length > MAX_KEY && !broken(Breakage.LONG_KEY_ACCEPTED)) return@withStream call.error(400, "bad_request", "Idempotency-Key is too long")
-        if (!supports(s, piece) && !broken(Breakage.UNLISTED_ACTIONS_ANSWER) && !broken(Breakage.UNLISTED_PIECE_ANSWERS)) {
-            return@withStream call.error(501, "unsupported", "${s.name} can't do that")
-        }
+        val unsupported = !supports(s, piece) && !broken(Breakage.UNLISTED_ACTIONS_ANSWER) && !broken(Breakage.UNLISTED_PIECE_ANSWERS)
+        // §6.4's order: whether it has the call, before the key's earlier use. Broken: refused inside the key's handling.
+        if (unsupported && !broken(Breakage.UNSUPPORTED_AFTER_KEY)) return@withStream call.error(501, "unsupported", "${s.name} can't do that")
         val text = call.receiveText()
         val body = if (text.isBlank()) JsonObject(emptyMap()) else runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull()
             ?: return@withStream call.error(400, "bad_request", "The body isn't a JSON object")
@@ -786,7 +794,7 @@ class FakeSource(
                 }
             }
         }
-        val reply = act(s, stream, body)
+        val reply = if (unsupported) Reply(501, errorBody("unsupported", "${s.name} can't do that")) else act(s, stream, body)
         if (key != null) synchronized(lock) { (keyed[id] ?: Keyed(what, body, null).also { keyed[id] = it }).answer = reply }
         call.reply(reply)
     }
