@@ -169,7 +169,7 @@
       },
       "required": []
     },
-    "StreamInfo": {
+    "Playable": {
       "type": "object",
       "properties": {
         "version": {
@@ -293,8 +293,8 @@
             "name"
           ]
         },
-        "stream": {
-          "$ref": "types.json#/$defs/StreamInfo"
+        "playable": {
+          "$ref": "types.json#/$defs/Playable"
         }
       },
       "required": [
@@ -350,8 +350,8 @@
         "description": {
           "$ref": "types.json#/$defs/EpisodeDescription"
         },
-        "stream": {
-          "$ref": "types.json#/$defs/StreamInfo"
+        "playable": {
+          "$ref": "types.json#/$defs/Playable"
         }
       },
       "required": [
@@ -673,7 +673,7 @@
             "too_many",
             "unsupported",
             "not_ready",
-            "stream_limit",
+            "play_limit",
             "not_in_region"
           ]
         },

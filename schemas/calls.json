@@ -559,13 +559,13 @@
         "ids"
       ]
     },
-    "Stream": {
+    "Play": {
       "type": "object",
       "properties": {
         "url": {
           "type": "string",
-          "format": "uri",
-          "pattern": "^https?://"
+          "format": "uri-reference",
+          "pattern": "^(https?://|/)"
         },
         "form": {
           "type": "string",
@@ -581,14 +581,19 @@
         },
         "headers": {
           "type": "object",
+          "propertyNames": {
+            "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$",
+            "not": {
+              "pattern": "^([Hh][Oo][Ss][Tt]|[Rr][Aa][Nn][Gg][Ee]|[Cc][Oo][Nn][Tt][Ee][Nn][Tt]-[Ll][Ee][Nn][Gg][Tt][Hh]|[Cc][Oo][Nn][Nn][Ee][Cc][Tt][Ii][Oo][Nn]|[Kk][Ee][Ee][Pp]-[Aa][Ll][Ii][Vv][Ee]|[Pp][Rr][Oo][Xx][Yy]-[Aa][Uu][Tt][Hh][Ee][Nn][Tt][Ii][Cc][Aa][Tt][Ee]|[Pp][Rr][Oo][Xx][Yy]-[Aa][Uu][Tt][Hh][Oo][Rr][Ii][Zz][Aa][Tt][Ii][Oo][Nn]|[Pp][Rr][Oo][Xx][Yy]-[Cc][Oo][Nn][Nn][Ee][Cc][Tt][Ii][Oo][Nn]|[Tt][Ee]|[Tt][Rr][Aa][Ii][Ll][Ee][Rr]|[Tt][Rr][Aa][Nn][Ss][Ff][Ee][Rr]-[Ee][Nn][Cc][Oo][Dd][Ii][Nn][Gg]|[Uu][Pp][Gg][Rr][Aa][Dd][Ee])$"
+            }
+          },
           "additionalProperties": {
             "type": "string"
           }
         },
-        "expires": {
-          "type": "string",
-          "format": "date-time",
-          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?Z$"
+        "expiresIn": {
+          "type": "integer",
+          "minimum": 600
         },
         "lengthMs": {
           "type": "integer",
@@ -694,8 +699,8 @@
             "properties": {
               "url": {
                 "type": "string",
-                "format": "uri",
-                "pattern": "^https?://"
+                "format": "uri-reference",
+                "pattern": "^(https?://|/)"
               },
               "language": {
                 "type": "string",
@@ -728,8 +733,8 @@
           "properties": {
             "url": {
               "type": "string",
-              "format": "uri",
-              "pattern": "^https?://"
+              "format": "uri-reference",
+              "pattern": "^(https?://|/)"
             },
             "form": {
               "type": "string",

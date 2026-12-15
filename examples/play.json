@@ -1,6 +1,6 @@
-{"$schema":"calls.json#/$defs/Stream",
+{"$schema":"calls.json#/$defs/Play",
  "url":"https://media.example.org/films/big-buck-bunny/master.m3u8","form":"hls","version":"8f14e45f",
- "headers":{"Authorization":"Bearer 6c1f0e9a2b"},"expires":"2026-12-15T03:00:00Z","lengthMs":596474,
+ "headers":{"Authorization":"Bearer 6c1f0e9a2b"},"expiresIn":21600,"lengthMs":596474,
  "tracks":[{"kind":"video","codec":"h264","width":1920,"height":1080},
            {"kind":"audio","codec":"aac","language":"en","channels":2,"default":true}],
  "chapters":[{"startMs":0,"name":"Opening"},{"startMs":540000,"name":"Credits"}],
