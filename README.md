@@ -26,11 +26,13 @@ over HTTPS), checks every core read of each source and the reads of every piece 
 check names the section of `SPEC.md` it checks; the run ends with what passed and failed, and what the kit doesn't
 check yet.
 
-A **stream source** (`gives: stream`, revision 2) pairs with no folders and is never asked for files: the kit checks
-that `get`, `stop`, `disk`, `imports` and `titles/{id}/files` answer `unsupported`, that it's `right_away` and wants
-nothing, and, for up to three films or one show's episode, that `GET .../stream` gives the title's `version`, an
-`expires` at least 10 minutes away and a URL that answers as its form says (a range of a file, the start of a playlist
-or manifest), and that what has no stream is `not_found`.
+A **stream source** (`gives: stream`, revision 2) pairs with no folders, lists none of the library's pieces and is
+never asked for files: the kit checks that `get`, `stop`, `disk`, `imports` and `titles/{id}/files` answer
+`unsupported`, that it's `right_away` and wants nothing, and, for up to three films or one show's episode, that
+`GET .../play` gives the listing's `version`, an `expiresIn` of at least 600 and addresses Couchdog would reach (its
+own, or `https` elsewhere), and that the URL, fetched with the play's headers and following redirects as Couchdog does,
+answers as its form says (206 to a range of a file, the start of a playlist or manifest). What has no playable is
+`not_found`.
 
 Its events go to a **stand-in Couchdog** the kit serves. It asks each source for test events (`POST events/test`),
 refuses its token for a while (health must say so, and the events must come again from 1), takes one batch only in
