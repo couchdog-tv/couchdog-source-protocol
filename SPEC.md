@@ -249,8 +249,9 @@ person did takes several. A source checks an action in this order: the token (`u
 then the rest. So a stream source's `get` without a key is `bad_request`, and with a key `unsupported`; and nothing
 answered before the key's earlier use is looked up (`unauthorized`, `forbidden`, `bad_request`, `unsupported`) is
 kept under the key.
-- A key is the source's, within its pairing, and kept at least 24 hours. A `not_ready` answer is never kept under its
-  key: it's passing, so the same key sent again once the source is ready runs the call.
+- A key is the source's, within its pairing, and kept at least 24 hours. The two passing answers, `not_ready` and
+  `too_many`, are never kept under their key: the answer isn't kept, so a client that sends the key again later gets
+  the call run.
 - The same key again, on the same call (method and path) with the same body (compared as JSON values, so its fields'
   order and spacing don't count), gets the first answer again and does nothing more. On another call, or with another
   body: `idempotency_conflict`. While the first is still running: `in_progress`, and Couchdog asks again later with
