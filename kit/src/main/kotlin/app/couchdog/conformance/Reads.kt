@@ -21,6 +21,8 @@ internal class Reads(
     private val source: Paired,
     private val options: Options,
     private val report: Report,
+    /** The revision the connector says it's written to (§3). */
+    private val revision: Int,
 ) {
     private val timeouts = options.timeouts
     private val sampleSize = options.sample
@@ -51,7 +53,7 @@ internal class Reads(
         if (!source.givesStream) files(samples)
         standing()
         if (!source.givesStream) checkPaths()
-        if (source.givesStream) Streams(wire, token, source, options, report).run(titles)
+        if (source.givesStream) Streams(wire, token, source, options, report, revision).run(titles)
         report.section("Source \"${source.key}\": pieces' reads (§6.2), it lists ${source.pieces.sorted().ifEmpty { listOf("none") }}")
         pieces(samples)
     }

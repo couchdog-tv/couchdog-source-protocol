@@ -87,7 +87,7 @@ class Kit(private val options: Options, private val report: Report) {
             val handshake = meet()
             couchdog = startStandIn()
             val paired = pair(handshake)
-            for (source in paired) Reads(wire, token!!, source, options, report).run()
+            for (source in paired) Reads(wire, token!!, source, options, report, revision).run()
             Events(wire, token!!, paired, standIn, couchdog!!.address, options, report).run()
             Actions(wire, token!!, paired, options, report, revision).run()
             tokens(paired.first())

@@ -169,6 +169,7 @@ enum class Breakage(
     EPISODES_NOT_PLAYABLE("episodes-not-playable", "streams.episode", "a show's seasons count playable episodes, and none has a playable", streams = true),
     NON_OWN_HTTP("non-own-http", "streams.film", "a play's URL is plain http on another address than the connector's", streams = true),
     CREDIT_DIFFERS("credit-differs", "streams.film", "a film's credit in its play differs from its listing's", streams = true),
+    CREDIT_ONLY_IN_PLAY("credit-only-in-play", "streams.film", "at revision 3, its films' credit and licence are in their plays and not their listings", streams = true),
 }
 
 /**
@@ -280,7 +281,7 @@ class FakeSource(
                 (base + added[key].orEmpty()).filter { "$key/${it.id}" !in deleted || broken(Breakage.DELETE_KEEPS) }.map(::now)
             }
 
-        fun episodes(show: JsonObject) = if (stream) Data.streamEpisodes(show, broken(Breakage.EPISODE_WANTED), playable = showsPlayable && !broken(Breakage.EPISODES_NOT_PLAYABLE)) else Data.episodes(show)
+        fun episodes(show: JsonObject) = if (stream) Data.streamEpisodes(show, broken(Breakage.EPISODE_WANTED), playable = showsPlayable && !broken(Breakage.EPISODES_NOT_PLAYABLE), credits = revision >= 3) else Data.episodes(show)
 
         private fun now(t: JsonObject): JsonObject {
             // A stream source's titles are never wanted (§6.7): get and stop don't reach them.
@@ -306,7 +307,7 @@ class FakeSource(
         if (streams) {
             val filmPieces = listOf("reads_ahead") + if (broken(Breakage.STREAM_LIBRARY_PIECE)) listOf("downloads") else emptyList()
             val root = if (broken(Breakage.STREAM_ROOTS)) "/data/streams" else null
-            add(Source("stream-films", "movie", "Streamed films", filmPieces, root, Data.streamFilms(broken(Breakage.STREAM_WANTED)), "stream"))
+            add(Source("stream-films", "movie", "Streamed films", filmPieces, root, Data.streamFilms(broken(Breakage.STREAM_WANTED), credits = revision >= 3 && !broken(Breakage.CREDIT_ONLY_IN_PLAY)), "stream"))
             add(Source("stream-shows", "show", "Streamed shows", listOf("reads_ahead", "finds_titles"), root, Data.streamShows(broken(Breakage.SEASON_FILES_MISCOUNTED), showsPlayable), "stream"))
         }
     }.associateBy { it.key }
@@ -617,7 +618,7 @@ class FakeSource(
             }
             (info["lengthMs"] as? JsonPrimitive)?.let { put("lengthMs", it) }
             if (form == "file") put("sizeBytes", Data.MEDIA.size)
-            // As its listing gives them (revision 3): the same in both places.
+            // Always in a play; in its listing too from revision 3, the same in both places.
             credit(id, if (film && broken(Breakage.CREDIT_DIFFERS)) " (another cut)" else "")
         })
     }
@@ -1235,18 +1236,19 @@ private object Data {
         |""".trimMargin()
 
     /** Films to play now (a file, a playlist, a manifest) and one not yet; [wanted], broken, one is wanted. */
-    fun streamFilms(wanted: Boolean) = listOf(
-        streamFilm(7, "Open Water", 2016, "7-a"),
-        streamFilm(9, "Night Ferry", 2019, "9-c").let { if (wanted) JsonObject(it + ("wanted" to JsonPrimitive(true))) else it },
-        streamFilm(10, "Paper Lanterns", 2021, "10-a"),
-        streamFilm(11, "Coming Up", 2027, null),
+    /** [credits]: its listings give a playable's credit and licence (revision 3). */
+    fun streamFilms(wanted: Boolean, credits: Boolean) = listOf(
+        streamFilm(7, "Open Water", 2016, "7-a", credits),
+        streamFilm(9, "Night Ferry", 2019, "9-c", credits).let { if (wanted) JsonObject(it + ("wanted" to JsonPrimitive(true))) else it },
+        streamFilm(10, "Paper Lanterns", 2021, "10-a", credits),
+        streamFilm(11, "Coming Up", 2027, null, credits),
     )
 
-    private fun streamFilm(id: Int, name: String, year: Int, version: String?) = buildJsonObject {
+    private fun streamFilm(id: Int, name: String, year: Int, version: String?, credits: Boolean) = buildJsonObject {
         put("id", id); put("kind", "movie"); putJsonObject("ids") { put("tmdb", "${71000 + id}") }
         put("wanted", false); put("hasFile", version != null); put("addedAt", "2026-12-01T18:00:00Z")
         putJsonObject("description") { put("name", name); put("year", year) }
-        version?.let { putJsonObject("playable") { put("version", it); put("lengthMs", 4000); credit(id) } }
+        version?.let { putJsonObject("playable") { put("version", it); put("lengthMs", 4000); if (credits) credit(id) } }
     }
 
     /** A show with nothing to play yet, and one with two episodes to play and a third not yet. */
@@ -1261,12 +1263,12 @@ private object Data {
         putJsonObject("description") { put("name", name); put("year", 2025) }
     }
 
-    fun streamEpisodes(show: JsonObject, wanted: Boolean, playable: Boolean): List<JsonObject> = (1..3).map { number ->
+    fun streamEpisodes(show: JsonObject, wanted: Boolean, playable: Boolean, credits: Boolean): List<JsonObject> = (1..3).map { number ->
         val id = show.id * 100 + number
         buildJsonObject {
             put("id", id); put("title", show.id); put("season", 1); put("number", number); put("wanted", wanted && number == 3)
             putJsonObject("description") { put("name", "Episode $number") }
-            if (playable && id in FORMS) putJsonObject("playable") { put("version", "$id-a"); put("lengthMs", 4000); credit(id) }
+            if (playable && id in FORMS) putJsonObject("playable") { put("version", "$id-a"); put("lengthMs", 4000); if (credits) credit(id) }
         }
     }
 

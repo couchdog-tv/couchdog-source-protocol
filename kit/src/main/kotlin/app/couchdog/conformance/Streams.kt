@@ -22,6 +22,8 @@ internal class Streams(
     private val source: Paired,
     options: Options,
     private val report: Report,
+    /** The revision the connector says it's written to (§3): from 3, a playable's credit and licence are on both sides. */
+    private val revision: Int,
 ) {
     private val timeouts = options.timeouts
     private val root = "/couchdog/v1/sources/${source.sourceId}/"
@@ -82,7 +84,7 @@ internal class Streams(
             for (t in playable) each {
                 val id = t.int("id")!!
                 play("titles/$id/play", t.obj("playable")!!, "film $id") {
-                    (get("titles/$id").json as? JsonObject)?.obj("playable")?.string("version")
+                    (get("titles/$id").json as? JsonObject)?.obj("playable")
                 }
             }
         }
@@ -128,7 +130,7 @@ internal class Streams(
             val id = e.int("id")!!
             play("episodes/$id/play", e.obj("playable")!!, "episode $id of show $showId") {
                 (get("titles/$showId/episodes", "pictures" to "false").json as? JsonObject)?.objects("episodes")
-                    ?.firstOrNull { it.int("id") == id }?.obj("playable")?.string("version")
+                    ?.firstOrNull { it.int("id") == id }?.obj("playable")
             }
         }
         report.check(id("streams.episode.none"), "§6.7", "The play of an episode without a playable, and of an episode it doesn't have, is not_found") {
@@ -138,12 +140,12 @@ internal class Streams(
     }
 
     /**
-     * [path]'s `Play` (§6.7): valid, with the version [listed] has (on a difference, [reread] reads it again, and only a
-     * difference that stays fails) and, where both give them, its credit and licence (revision 3); on addresses
-     * Couchdog would reach, and answering as its form says when fetched with its headers: a file a range request, a
-     * playlist or manifest its start.
+     * [path]'s `Play` (§6.7): valid, with the version [listed] has and its credit and licence (revision 3: given in
+     * both places, the same; before it, the same where both give them). On a difference, [reread] reads the listing's
+     * playable again, and only a difference that stays fails. Then on addresses Couchdog would reach, and answering as
+     * its form says when fetched with its headers: a file a range request, a playlist or manifest its start.
      */
-    private fun Checking.play(path: String, listed: JsonObject, what: String, reread: () -> String?) {
+    private fun Checking.play(path: String, listed: JsonObject, what: String, reread: () -> JsonObject?) {
         val version = listed.string("version")!!
         val answer = get(path)
         // Its headers may carry a secret: kept out of what's shown before anything quotes the answer.
@@ -152,15 +154,30 @@ internal class Streams(
         }
         val play = validObject(answer, "calls.json#/\$defs/Play")
         val said = play.string("version")
+        // The listing as it stands: read again once, on a difference, as it may have changed between the two reads.
+        var current = listed
+        var readAgain = false
+        fun again(): JsonObject? = reread().also { readAgain = true }
         if (said != version) {
-            val again = reread()
-            expect(said == again) { "$what's play has version $said, and its listing says $version${if (again != version) ", then $again" else ""}: the same, unless it changed between the two reads (§6.7)" }
-        } else {
-            for (field in listOf("credit", "licence")) {
-                val inList = listed.string(field)
+            val now = again()
+            val nowVersion = now?.string("version")
+            expect(said == nowVersion) { "$what's play has version $said, and its listing says $version${if (nowVersion != version) ", then $nowVersion" else ""}: the same, unless it changed between the two reads (§6.7)" }
+            if (now != null) current = now
+        }
+        if (said == current.string("version")) {
+            var differ = credits(current, play)
+            if (differ.isNotEmpty() && !readAgain) {
+                again()?.takeIf { it.string("version") == said }?.let { current = it; differ = credits(current, play) }
+            }
+            for (field in differ) {
+                val inList = current.string(field)
                 val inPlay = play.string(field)
-                if (inList != null && inPlay != null) {
-                    expect(inList == inPlay) { "$what's $field is \"$inPlay\" in its play and \"$inList\" in its listing: the same in both (§6.7, revision 3)" }
+                expect(false) {
+                    when {
+                        inList == null -> "$what's $field is in its play, \"$inPlay\", and not in its listing: from revision 3, in both places (§6.7)"
+                        inPlay == null -> "$what's $field is in its listing, \"$inList\", and not in its play: from revision 3, in both places (§6.7)"
+                        else -> "$what's $field is \"$inPlay\" in its play and \"$inList\" in its listing: the same in both (§6.7, revision 3)"
+                    }
                 }
             }
         }
@@ -214,6 +231,16 @@ internal class Streams(
         if (!uri.scheme.equals("https", ignoreCase = true)) fail("$what's URL $shown is on another address than the connector's own, so it must be https (§6.7)")
         val private = privateAddress(uri)
         expect(private == null) { "$what's URL $shown is on another address than the connector's own, and its host is $private, which Couchdog refuses (§6.7)" }
+    }
+
+    /**
+     * The credit and licence fields [listed] and [play] differ on (§6.7): from revision 3, one given in only one place
+     * differs too; before it, a listing never gives them, so they differ only when both do.
+     */
+    private fun credits(listed: JsonObject, play: JsonObject): List<String> = listOf("credit", "licence").filter { field ->
+        val inList = listed.string(field)
+        val inPlay = play.string(field)
+        if (revision >= 3) inList != inPlay else inList != null && inPlay != null && inList != inPlay
     }
 
     /** Whether [name] reads like a secret's header and [value] is long enough to be one: only those are kept out of the report. */
