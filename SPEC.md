@@ -57,6 +57,9 @@ a connector is recognised on the network. It says nothing secret. Answer: `hands
   only adds: an optional field, a piece, an enum value, an event type, a catalogue in `ids` (§4). `revision` in the
   handshake says which one the connector was written to; a reader written to an older one still reads it (§1).
   Couchdog sends a connector only what its revision defines.
+- **Revision 2** adds sources that give a stream Couchdog's own player plays (§6.7): `gives: stream`, a film's or
+  episode's `stream`, the stream calls, the `reads_ahead` piece, the `streams_changed` event and the errors
+  `stream_limit` and `not_in_region`.
 - With no major in common, Couchdog says so in the source's health ("needs updating"). It never fails silently.
 - The conformance kit (`kit/`) checks a connector against every major it lists, at the revision it says.
 
@@ -115,6 +118,8 @@ Rules:
   `/data/tv`; `/data/tv2` isn't), else `path_mismatch`, naming the folder. Every path is absolute in its space
   (`/data/tv`, or on Windows `D:\Media\TV`, either slash, its letters' case not counting), and never has a `.` or `..`
   segment. Couchdog ignores, and logs, any path a connector later sends that isn't inside the roots it answered with.
+  A **stream source** (§6.7) has no files, so it answers with no roots (`"roots": []`), and Couchdog accepts that
+  from it alone; every other source answers at least one.
 - **Tokens** are sent as `Authorization: Bearer <token>`, at least 32 characters, random. One pair per pairing. The
   connector refuses a call for a `SourceId` its token wasn't paired for (`forbidden`), and Couchdog refuses events for
   one.
@@ -167,6 +172,8 @@ Under `/couchdog/v1/sources/{sourceId}/`. Schemas: `calls.json` (named below by 
   again for what it already wants, it claims nothing new: `seasons` empty, and `alreadyWanted` or `alreadyHere`.
 - **`stop`** stops getting the title (with `season`, that season): it's no longer `wanted`, and what's on disk stays.
 - **A source never learns who asked**: no person's name or id is ever sent.
+- **A stream source** (§6.7) brings nothing into the library, so `get`, `stop`, `disk`, `imports` and
+  `titles/{id}/files` are `unsupported` for it; `upcoming` lists what it expects to add, or nothing.
 
 ### 6.2 Pieces (only when listed)
 
@@ -234,11 +241,48 @@ object, a time that isn't one) is `bad_request`.
 | 401 | `unauthorized` (no token, or one not known), `wrong_code` |
 | 403 | `forbidden` (a token for another `SourceId`) |
 | 404 | `not_found` (no such title, episode, file or item) |
-| 409 | `cannot` (can't do it now), `idempotency_conflict`, `in_progress`, `cannot_adopt`, `path_mismatch`, `unknown_stream` |
+| 409 | `cannot` (can't do it now), `idempotency_conflict`, `in_progress`, `cannot_adopt`, `path_mismatch`, `unknown_stream`, `stream_limit` (§6.7) |
 | 410 | `gone` (events past what's kept), `code_expired` |
 | 429 | `too_many`, with `Retry-After` |
+| 451 | `not_in_region` (§6.7) |
 | 501 | `unsupported` (the source doesn't have that piece) |
 | 503 | `not_ready` (starting, or its own apps aren't answering) |
+
+### 6.7 Streams (revision 2)
+
+A source with `gives: stream` hands Couchdog a stream to play in its own player, rather than bringing a file into the
+library. Its `speed` is `right_away`: a title is ready as soon as it's listed.
+
+- **What can be played** is on the title (a film) or episode: `stream`, `{version, lengthMs?}`, present while it can
+  be played now and absent while it can't (not yet, or no longer). A film with a stream has `hasFile: true`, a
+  season's `files` counts its episodes with one, and `wanted` is always `false`.
+- **`version`** is the source's own string, and changes whenever what's behind the stream changes (a new copy, a new
+  encode), never otherwise. Couchdog keeps what it works out about a stream (its tracks, intros and credits, black
+  bars) by its title or episode and `version`, and works it out again for a new one.
+- **`GET titles/{id}/stream`** (a film) and **`GET episodes/{id}/stream`** → `Stream`. Couchdog asks at each play,
+  and again for a play that outlasts `expires`; it never keeps the URL longer. A read, with a read's timeout (§6.5),
+  but a source should answer within a few seconds, as someone is waiting.
+  - `url` and `form`: `file` (one file, answering range requests), `hls` (a playlist) or `dash` (a manifest). No
+    DRM: a stream Couchdog can't read isn't listed.
+  - `headers`: sent with every request for `url`, and for whatever its playlist or manifest names on the same host.
+  - `expires`: until when `url` (and what it names) can be read, at least 10 minutes after the answer; without it,
+    at least 6 hours.
+  - `version`: as on the title or episode. One that differs means it changed between the two reads; Couchdog reads
+    the title again.
+  - Optional, each sparing Couchdog a read of the stream: `lengthMs`, `sizeBytes`, `tracks` (`kind`, `codec`,
+    `language` as BCP 47, `width`, `height`, `hdr`, `channels`, `default`, `forced`), `chapters`, `markers` (where an
+    intro starts and ends, where credits start), `subtitles` (files beside the stream: `url`, `language`, `format`
+    `srt` or `vtt`, `forced`), `previews` (an HLS I-frame playlist for the seek bar).
+  - `credit` and `licence`: the words a title's page must show (a Creative Commons licence's attribution) and the
+    licence's address.
+- **Refusals**: a film or episode without a stream is `not_found`; the account's streams all in use is
+  `stream_limit` (409); not available where Couchdog is, `not_in_region` (451). `said` names it for the person.
+- **`reads_ahead`** (a piece): Couchdog may read a stream outside a play, to work out ahead what a first play needs
+  (its tracks, intros and credits, black bars, seek-bar pictures), at most two streams of a source at a time. Without
+  it, Couchdog reads a stream only while someone plays it, and only what the play needs.
+- **`streams_changed`** (an event, §7): what can be played of a title changed (a film's or episodes' streams came,
+  went, or got a new version). Couchdog reads the title, and the episodes named, again. A title the source no longer
+  lists at all is `not_found` there.
 
 ## 7. Events from a source to Couchdog
 
@@ -297,6 +341,7 @@ Events (`events.json#/$defs/Event`), each `{seq, at, type, ...}`:
 | `files_renamed` | `renames: [{from, to}]` | the same files at new paths |
 | `files_replaced` | `replacements: [{from, to}]` | an upgrade replaced files; sent after their `files_gone` |
 | `test` | | asked for with `POST events/test`: nothing happened |
+| `streams_changed` | `title`, `episodes?` (ids) | revision 2: what can be played of the title changed (§6.7) |
 
 Paths are in the pairing's path space (§5). An `imported` event's `at` is the import's own time, to the millisecond
 the same as its entries in `GET imports` (§6.1), and never changes, so Couchdog never tells the same import twice. A

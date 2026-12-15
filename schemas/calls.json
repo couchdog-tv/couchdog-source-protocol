@@ -558,6 +558,206 @@
       "required": [
         "ids"
       ]
+    },
+    "Stream": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https?://"
+        },
+        "form": {
+          "type": "string",
+          "enum": [
+            "file",
+            "hls",
+            "dash"
+          ]
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "headers": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "expires": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?Z$"
+        },
+        "lengthMs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "tracks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "video",
+                  "audio",
+                  "subtitle"
+                ]
+              },
+              "codec": {
+                "type": "string",
+                "minLength": 1
+              },
+              "language": {
+                "type": "string",
+                "minLength": 1
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "default": {
+                "type": "boolean"
+              },
+              "forced": {
+                "type": "boolean"
+              },
+              "width": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "height": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "hdr": {
+                "type": "boolean"
+              },
+              "channels": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          }
+        },
+        "chapters": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "startMs": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "startMs"
+            ]
+          }
+        },
+        "markers": {
+          "type": "object",
+          "properties": {
+            "introStartMs": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "introEndMs": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "creditsStartMs": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": []
+        },
+        "subtitles": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "url": {
+                "type": "string",
+                "format": "uri",
+                "pattern": "^https?://"
+              },
+              "language": {
+                "type": "string",
+                "minLength": 1
+              },
+              "format": {
+                "type": "string",
+                "enum": [
+                  "srt",
+                  "vtt"
+                ]
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "forced": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "url",
+              "language",
+              "format"
+            ]
+          }
+        },
+        "previews": {
+          "type": "object",
+          "properties": {
+            "url": {
+              "type": "string",
+              "format": "uri",
+              "pattern": "^https?://"
+            },
+            "form": {
+              "type": "string",
+              "enum": [
+                "hls_iframes"
+              ]
+            }
+          },
+          "required": [
+            "url",
+            "form"
+          ]
+        },
+        "credit": {
+          "type": "string",
+          "minLength": 1
+        },
+        "licence": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https?://"
+        }
+      },
+      "required": [
+        "url",
+        "form",
+        "version"
+      ]
     }
   }
 }

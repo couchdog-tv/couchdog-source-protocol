@@ -58,23 +58,26 @@ types = {
     },
     "Kind": enum("show", "movie"),
     "Speed": enum("right_away", "later"),
-    "Gives": enum("library_file", "place_to_watch"),
+    "Gives": enum("library_file", "place_to_watch", "stream"),
     "Piece": enum("downloads", "replaces_copies", "searches_again", "deletes", "changes_quality", "chooses_episodes",
-                  "finds_titles", "fixes_stuck", "renames", "controls_downloads", "follows_tvdb"),
+                  "finds_titles", "fixes_stuck", "renames", "controls_downloads", "follows_tvdb", "reads_ahead"),
     "SetupField": obj({"key": S1, "label": S1, "secret": B, "optional": B}, ["key", "label"]),
     "Description": obj({"name": S1, "year": I, "overview": S, "rating": S, "network": S, "runtimeMinutes": N0,
                         "released": DATE, "firstAired": DATE, "genres": arr(S1), "poster": URL, "backdrop": URL},
                        ["name"]),
     "EpisodeDescription": obj({"name": S, "overview": S, "still": URL, "airDate": DATE, "runtimeMinutes": N0}),
+    # What a stream source's film or episode carries while it can be played (SPEC §6.7).
+    "StreamInfo": obj({"version": S1, "lengthMs": N0}, ["version"]),
     "Season": obj({"number": N0, "wanted": B, "files": N0, "aired": N0, "total": N0, "airsNext": B},
                   ["number", "wanted", "files", "aired", "total"]),
     "Title": obj({"id": ID, "kind": t("Kind"), "ids": t("Ids"), "path": S1, "file": S1, "fileAddedAt": TIME,
                   "wanted": B, "hasFile": B, "files": N0, "aired": N0, "ended": B, "seasons": arr(t("Season")),
                   "addedAt": TIME, "description": t("Description"),
-                  "quality": obj({"id": I, "name": S1}, ["id", "name"])},
+                  "quality": obj({"id": I, "name": S1}, ["id", "name"]), "stream": t("StreamInfo")},
                  ["id", "kind", "ids", "wanted", "hasFile", "description"]),
     "Episode": obj({"id": ID, "title": ID, "season": N0, "number": N0, "wanted": B, "file": S1, "fileId": ID,
-                    "fileAddedAt": TIME, "ids": t("Ids"), "description": t("EpisodeDescription")},
+                    "fileAddedAt": TIME, "ids": t("Ids"), "description": t("EpisodeDescription"),
+                    "stream": t("StreamInfo")},
                    ["id", "title", "season", "number", "wanted", "description"]),
     "EpisodeNumber": obj({"season": N0, "number": N0, "id": ID, "name": S}, ["season", "number"]),
     "Import": obj({"title": ID, "name": S, "year": I, "ids": t("Ids"), "season": N0, "number": N0, "at": TIME},
@@ -94,7 +97,7 @@ types = {
     "Error": obj({"error": enum("bad_request", "unknown_source", "unauthorized", "wrong_code", "forbidden",
                                 "not_found", "cannot", "idempotency_conflict", "in_progress", "cannot_adopt",
                                 "path_mismatch", "unknown_stream", "gone", "code_expired", "too_many",
-                                "unsupported", "not_ready"),
+                                "unsupported", "not_ready", "stream_limit", "not_in_region"),
                   "said": S1}, ["error"]),
 }
 
@@ -124,7 +127,8 @@ pairing = {
         "then": {"properties": {"couchdog": {"required": ["certificate"]}}},
     },
     "Answer": obj({"token": TOKEN,
-                   "sources": arr(obj({"key": KEY, "stream": S1, "roots": arr(S1, minItems=1)},
+                   # A stream source has no folders, so its roots are empty; any other source answers at least one (SPEC §5).
+                   "sources": arr(obj({"key": KEY, "stream": S1, "roots": arr(S1)},
                                       ["key", "stream", "roots"]), minItems=1),
                    "pairedAt": TIME},
                   ["token", "sources"]),
@@ -170,9 +174,29 @@ calls = {
     "Rename": obj({"apply": B}),
     "Control": obj({"action": enum("pause", "resume"), "item": ID}, ["action"]),
     "Follow": obj({"ids": t("Ids"), "seasons": arr(N0)}, ["ids"]),
+    # GET titles/{id}/stream and GET episodes/{id}/stream (SPEC §6.7).
+    "Stream": obj({
+        "url": URL,
+        "form": enum("file", "hls", "dash"),
+        "version": S1,
+        "headers": {"type": "object", "additionalProperties": S},
+        "expires": TIME,
+        "lengthMs": N0,
+        "sizeBytes": N0,
+        "tracks": arr(obj({"kind": enum("video", "audio", "subtitle"), "codec": S1, "language": S1, "name": S1,
+                           "default": B, "forced": B, "width": N0, "height": N0, "hdr": B, "channels": N0},
+                          ["kind"])),
+        "chapters": arr(obj({"startMs": N0, "name": S1}, ["startMs"])),
+        "markers": obj({"introStartMs": N0, "introEndMs": N0, "creditsStartMs": N0}),
+        "subtitles": arr(obj({"url": URL, "language": S1, "format": enum("srt", "vtt"), "name": S1, "forced": B},
+                             ["url", "language", "format"])),
+        "previews": obj({"url": URL, "form": enum("hls_iframes")}, ["url", "form"]),
+        "credit": S1,
+        "licence": URL,
+    }, ["url", "form", "version"]),
 }
 
-KNOWN = ["imported", "stuck", "changed", "files_gone", "files_renamed", "files_replaced", "test"]
+KNOWN = ["imported", "stuck", "changed", "files_gone", "files_renamed", "files_replaced", "test", "streams_changed"]
 
 
 def event(kind, props, required=()):
@@ -192,6 +216,7 @@ events = {
         event("files_renamed", {"renames": arr(move, minItems=1)}, ["renames"]),
         event("files_replaced", {"replacements": arr(move, minItems=1)}, ["replacements"]),
         event("test", {}),
+        event("streams_changed", {"title": ID, "episodes": arr(ID)}, ["title"]),
         {**obj({"seq": SEQ, "at": TIME, "type": {"type": "string", "pattern": "^[a-z_]+$", "not": {"enum": KNOWN}}},
                ["seq", "at", "type"]),
          "description": "A type from a later revision: taken for its number, otherwise ignored."},

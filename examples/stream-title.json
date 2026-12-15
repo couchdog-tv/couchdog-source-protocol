@@ -1,0 +1,4 @@
+{"$schema":"types.json#/$defs/Title","id":7,"kind":"movie","ids":{"imdb":"tt1254207","tmdb":"10378"},
+ "wanted":false,"hasFile":true,"addedAt":"2026-12-14T21:00:00Z",
+ "description":{"name":"Big Buck Bunny","year":2008,"runtimeMinutes":10},
+ "stream":{"version":"8f14e45f","lengthMs":596474}}
