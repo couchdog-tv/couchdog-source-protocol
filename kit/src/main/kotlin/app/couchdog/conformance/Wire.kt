@@ -61,6 +61,8 @@ class Fetched(
     val contentRange: String?,
     val contentLength: Long?,
     val bytes: ByteArray,
+    /** Where a redirect leads (`Location`), read only of a pairing page (§5). */
+    val location: String? = null,
 ) {
     val ok get() = status in 200..299
 
@@ -207,7 +209,7 @@ class Wire(val base: String, pinned: String?) {
         call.timeout().timeout(timeout.inWholeMilliseconds, TimeUnit.MILLISECONDS)
         return try {
             call.execute().use { response ->
-                Fetched(shown, response.code, response.header("Content-Type"), null, null, response.body.byteStream().use { it.readNBytes(PAGE_BYTES) })
+                Fetched(shown, response.code, response.header("Content-Type"), null, null, response.body.byteStream().use { it.readNBytes(PAGE_BYTES) }, response.header("Location"))
             }
         } catch (e: InterruptedIOException) {
             throw Unanswered("GET $shown didn't answer within ${timeout.inWholeSeconds.coerceAtLeast(1)} s")

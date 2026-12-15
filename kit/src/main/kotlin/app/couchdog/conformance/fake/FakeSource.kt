@@ -65,14 +65,18 @@ import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
 /**
- * Whether a pairing that came from [remote] may name [host] for Couchdog (§5): [host] resolves to [remote], or both
- * are loopback. A name that doesn't resolve isn't.
+ * The address a pairing that came from [remote] may send its events to, for the [host] it names (§5, revision 5):
+ * [host] itself or one it resolves to that is [remote], or, for a pairing from this machine, any of this machine's own
+ * addresses it names. Null when there's none. Events then go to this address, never to [host] looked up again.
  */
-internal fun sameHost(host: String, remote: String): Boolean {
-    val from = runCatching { java.net.InetAddress.getByName(remote) }.getOrNull() ?: return false
+internal fun checkedAddress(host: String, remote: String): java.net.InetAddress? {
+    val from = runCatching { java.net.InetAddress.getByName(remote) }.getOrNull() ?: return null
     val named = runCatching { java.net.InetAddress.getAllByName(host).toList() }.getOrDefault(emptyList())
-    return named.any { it == from || it.isLoopbackAddress && from.isLoopbackAddress }
+    return named.firstOrNull { it == from } ?: if (isThisMachine(from)) named.firstOrNull(::isThisMachine) else null
 }
+
+private fun isThisMachine(address: java.net.InetAddress) =
+    address.isLoopbackAddress || runCatching { java.net.NetworkInterface.getByInetAddress(address) != null }.getOrDefault(false)
 
 /** A breakage the kit meets by refusing to go on (exit 2), not by failing a check. */
 const val CANNOT_RUN = "cannot-run"
@@ -189,6 +193,8 @@ enum class Breakage(
     PAIRING_REVISION_4("pairing-revision-4", "handshake.pairing", "its handshake says where its pairing page is, and revision 4"),
     PAGE_NOT_THERE("page-not-there", "pairing.page", "its handshake names /pair, and its page is at /"),
     PAGE_WITHOUT_CODE("page-without-code", "pairing.page", "its page says the code is in its log, and doesn't show it"),
+    PAGE_FORBIDDEN("page-forbidden", "pairing.page", "its page answers 403, as a page shown only on its own machine would"),
+    PAGE_CODE_IN_SCRIPT("page-code-in-script", "pairing.page", "its page holds the code only in a script that draws it"),
     EVENTS_TO_ANY_HOST("events-to-any-host", "pairing.events-host", "pairing takes a Couchdog address on any host"),
     UPDATE_GET_NO_TOKEN("update-get-no-token", "update.no-token", "GET /couchdog/v1/update answers without a token"),
     UPDATE_INVALID("update-invalid", "update.get", "its Update has no version"),
@@ -243,8 +249,13 @@ class FakeSource(
      * `waiting` and a `retryAt`, for good (§9). Not a breakage: the kit asks until `--update-wait`, then skips.
      */
     private val cannotReadReleases: Boolean = false,
-    /** Its pairing page is behind a sign-in of its own (§5), asked for by a redirect: the kit can't see into it. Not a breakage. */
-    private val pageSignIn: Boolean = false,
+    /**
+     * Its pairing page is behind a sign-in of its own (§5), asked for by a redirect (`"redirect"`) or a `401`
+     * (`"401"`): the kit can't see into it. Not a breakage.
+     */
+    private val pageSignIn: String? = null,
+    /** Its pairing page is on a port of its own, plain HTTP, as Relayarr's is beside its HTTPS protocol. Not a breakage. */
+    private val pageOwnPort: Boolean = false,
 ) {
     private fun broken(b: Breakage) = b in breakages
 
@@ -370,6 +381,8 @@ class FakeSource(
     private var host = "127.0.0.1"
     private var port = 0
     private var keys: KeyStore? = null
+    /** The port of its pairing page's own server, with [pageOwnPort]. */
+    @Volatile private var pagePort: Int? = null
     private val serving = Any()
     private var server: EmbeddedServer<*, *>? = null
 
@@ -383,12 +396,22 @@ class FakeSource(
         val shownHost = if (host == "0.0.0.0") "localhost" else host
         val check = keys?.let { certificateCheck((it.getCertificate("fake") as X509Certificate).encoded) }
         scheme = if (https) "https" else "http"
+        // Its pairing page on a port of its own, plain HTTP, at the same host.
+        val pageServer = if (pageOwnPort) {
+            embeddedServer(Netty, configure = { connector { this.port = 0; this.host = this@FakeSource.host } }) {
+                routing { get("/") { showPage(call) } }
+            }.also { it.start(wait = false) }
+        } else {
+            null
+        }
+        pagePort = pageServer?.let { runBlocking { it.engine.resolvedConnectors().first().port } }
         return Started("${if (https) "https" else "http"}://$shownHost:$bound", check) {
             synchronized(serving) {
                 closed = true
                 server?.stop(0, 0)
                 server = null
             }
+            pageServer?.stop(0, 0)
         }
     }
 
@@ -437,10 +460,7 @@ class FakeSource(
         }
         post("/couchdog/pair") { pair(call) }
         // Its pairing page (§5), the code shown to whoever reaches it: in the kit's tests, only ever from this machine.
-        get("/") {
-            if (pageSignIn) return@get call.respondRedirect("/sign-in")
-            call.respondText(page(), ContentType.Text.Html)
-        }
+        get("/") { showPage(call) }
         get("/couchdog/v1/update") {
             if (update == null || !paired(call) && !broken(Breakage.UPDATE_GET_NO_TOKEN)) return@get call.error(if (update == null) 404 else 401, if (update == null) "not_found" else "unauthorized")
             call.json(updateNow())
@@ -720,9 +740,21 @@ class FakeSource(
         })
     }
 
-    /** Its pairing page: the code grouped as people read it, and that it changes. */
+    /** Its pairing page, or what asks for its sign-in. */
+    private suspend fun showPage(call: ApplicationCall) = when {
+        pageSignIn == "redirect" -> call.respondRedirect("/sign-in")
+        pageSignIn == "401" -> call.respondText("Sign in to see the pairing code.", ContentType.Text.Plain, HttpStatusCode.Unauthorized)
+        broken(Breakage.PAGE_FORBIDDEN) -> call.respondText("The pairing code is shown only on this machine.", ContentType.Text.Plain, HttpStatusCode.Forbidden)
+        else -> call.respondText(page(), ContentType.Text.Html)
+    }
+
+    /** Its pairing page: the code grouped as people read it, each group its own element, and that it changes. */
     private fun page(): String {
-        val shown = if (broken(Breakage.PAGE_WITHOUT_CODE)) "The pairing code is in this connector's log." else "Pairing code: <b>${code.take(3)}&nbsp;${code.drop(3)}</b>"
+        val shown = when {
+            broken(Breakage.PAGE_WITHOUT_CODE) -> "The pairing code is in this connector's log."
+            broken(Breakage.PAGE_CODE_IN_SCRIPT) -> "Pairing code: <b id=code></b><script>document.getElementById('code').textContent = '$code'</script>"
+            else -> "Pairing code: <b><span>${code.take(3)}</span>&nbsp;<span>${code.drop(3)}</span></b>"
+        }
         return "<!doctype html><meta name=viewport content=\"width=device-width\"><title>Fake connector</title>" +
             "<p>$shown</p><p>Enter it in Couchdog with this connector's address. It changes every 10 minutes.</p>"
     }
@@ -744,6 +776,7 @@ class FakeSource(
         if (says >= 5 && !broken(Breakage.HANDSHAKE_NO_PAIRING) || broken(Breakage.PAIRING_REVISION_4)) {
             putJsonObject("pairing") {
                 put("page", if (broken(Breakage.PAGE_NOT_THERE)) "/pair" else "/")
+                pagePort?.let { put("port", it); put("tls", false) }
                 put("said", "Open Fake connector's page and enter the code it shows.")
             }
         }
@@ -846,10 +879,21 @@ class FakeSource(
         val asked = request.getValue("code").jsonPrimitive.content
         val from = request.getValue("couchdog").jsonObject.getValue("instance").jsonPrimitive.content
         // Events go back only to the host the pairing came from (§5, revision 5), without using the code.
-        val events = java.net.URI(request.getValue("couchdog").jsonObject.getValue("address").jsonPrimitive.content).host.removeSurrounding("[", "]")
-        if (revision >= 5 && !broken(Breakage.EVENTS_TO_ANY_HOST) && !sameHost(events, call.request.local.remoteAddress)) {
-            return call.error(400, "bad_request", "Couchdog's address names $events, and this pairing came from ${call.request.local.remoteAddress}")
+        val named = java.net.URI(request.getValue("couchdog").jsonObject.getValue("address").jsonPrimitive.content)
+        val events = named.host?.removeSurrounding("[", "]") ?: return call.error(400, "bad_request", "Couchdog's address names no host")
+        val checked = if (revision >= 5 && !broken(Breakage.EVENTS_TO_ANY_HOST)) {
+            checkedAddress(events, call.request.local.remoteAddress) ?: return call.error(
+                400, "bad_request",
+                "Couchdog's address names $events, and this pairing came from ${call.request.local.remoteAddress}: name the address it comes from, or allow it in this connector's settings",
+            )
+        } else {
+            null
         }
+        // Its events go to the address checked, never to the name looked up again (§5).
+        val eventsAt = checked?.let {
+            val host = if (it is java.net.Inet6Address) "[${it.hostAddress.substringBefore('%')}]" else it.hostAddress
+            java.net.URI(named.scheme, null, host, named.port, named.path, null, null).toString()
+        } ?: named.toString()
         val now = Instant.now()
         val refusal: Triple<Int, String, String?>? = synchronized(lock) {
             used?.let { u ->
@@ -896,7 +940,7 @@ class FakeSource(
             val streams = ids.entries.associate { (sourceId, key) -> key to Stream("$key-${++streamCount}", sourceId) }
             val couchdog = request.getValue("couchdog").jsonObject
             pairings += Pairing(
-                from, token, ids, streams, couchdog.getValue("address").jsonPrimitive.content.trimEnd('/'),
+                from, token, ids, streams, eventsAt.trimEnd('/'),
                 couchdog["certificate"]?.jsonPrimitive?.content, request.getValue("eventsToken").jsonPrimitive.content,
             )
             // Something happens as soon as it's paired, as it would in a busy connector.
