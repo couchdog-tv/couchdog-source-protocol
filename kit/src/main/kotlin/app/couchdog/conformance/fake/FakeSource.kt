@@ -168,6 +168,7 @@ enum class Breakage(
     FORBIDDEN_HEADER("forbidden-header", "streams.film", "a play's headers name Connection", streams = true),
     EPISODES_NOT_PLAYABLE("episodes-not-playable", "streams.episode", "a show's seasons count playable episodes, and none has a playable", streams = true),
     NON_OWN_HTTP("non-own-http", "streams.film", "a play's URL is plain http on another address than the connector's", streams = true),
+    CREDIT_DIFFERS("credit-differs", "streams.film", "a film's credit in its play differs from its listing's", streams = true),
 }
 
 /**
@@ -183,7 +184,7 @@ class FakeSource(
     private val streams: Boolean = false,
     private val library: Boolean = true,
     /** The spec's revision it says it's written to: a later one than the kit knows is the kit's to say it can't judge. */
-    private val revision: Int = 2,
+    private val revision: Int = 3,
     /** Headers its plays carry beside the one their URLs need (a `Referer`, an API version). */
     private val playHeaders: Map<String, String> = emptyMap(),
     /** Whether its streamed shows have anything to play yet: without, every season's files is 0, which is honest (§6.7). */
@@ -616,6 +617,8 @@ class FakeSource(
             }
             (info["lengthMs"] as? JsonPrimitive)?.let { put("lengthMs", it) }
             if (form == "file") put("sizeBytes", Data.MEDIA.size)
+            // As its listing gives them (revision 3): the same in both places.
+            credit(id, if (film && broken(Breakage.CREDIT_DIFFERS)) " (another cut)" else "")
         })
     }
 
@@ -1243,7 +1246,7 @@ private object Data {
         put("id", id); put("kind", "movie"); putJsonObject("ids") { put("tmdb", "${71000 + id}") }
         put("wanted", false); put("hasFile", version != null); put("addedAt", "2026-12-01T18:00:00Z")
         putJsonObject("description") { put("name", name); put("year", year) }
-        version?.let { putJsonObject("playable") { put("version", it); put("lengthMs", 4000) } }
+        version?.let { putJsonObject("playable") { put("version", it); put("lengthMs", 4000); credit(id) } }
     }
 
     /** A show with nothing to play yet, and one with two episodes to play and a third not yet. */
@@ -1263,7 +1266,7 @@ private object Data {
         buildJsonObject {
             put("id", id); put("title", show.id); put("season", 1); put("number", number); put("wanted", wanted && number == 3)
             putJsonObject("description") { put("name", "Episode $number") }
-            if (playable && id in FORMS) putJsonObject("playable") { put("version", "$id-a"); put("lengthMs", 4000) }
+            if (playable && id in FORMS) putJsonObject("playable") { put("version", "$id-a"); put("lengthMs", 4000); credit(id) }
         }
     }
 
@@ -1280,4 +1283,10 @@ private object Data {
         buildJsonObject { put("title", titles.first().id); put("season", 2); put("number", 4); put("at", now.plus(2, ChronoUnit.DAYS).toString()) },
         buildJsonObject { put("title", titles.first().id); put("at", now.plus(90, ChronoUnit.DAYS).toString()) },
     )
+}
+
+/** A stream's credit and licence (§6.7), the same in its listing and its play unless [extra] makes them differ. */
+private fun kotlinx.serialization.json.JsonObjectBuilder.credit(id: Int, extra: String = "") {
+    put("credit", "Example film $id, Example Pictures. CC BY 3.0.$extra")
+    put("licence", "https://creativecommons.org/licenses/by/3.0/")
 }

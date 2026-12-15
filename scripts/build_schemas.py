@@ -90,7 +90,7 @@ types = {
                        ["name"]),
     "EpisodeDescription": obj({"name": S, "overview": S, "still": URL, "airDate": DATE, "runtimeMinutes": N0}),
     # What a stream source's film or episode carries while it can be played (SPEC §6.7).
-    "Playable": obj({"version": S1, "lengthMs": N0}, ["version"]),
+    "Playable": obj({"version": S1, "lengthMs": N0, "credit": S1, "licence": URL}, ["version"]),
     "Season": obj({"number": N0, "wanted": B, "files": N0, "aired": N0, "total": N0, "airsNext": B},
                   ["number", "wanted", "files", "aired", "total"]),
     "Title": obj({"id": ID, "kind": t("Kind"), "ids": t("Ids"), "path": S1, "file": S1, "fileAddedAt": TIME,

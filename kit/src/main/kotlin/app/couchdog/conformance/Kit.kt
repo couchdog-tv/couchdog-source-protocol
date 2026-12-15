@@ -337,7 +337,7 @@ class Kit(private val options: Options, private val report: Report) {
 
     companion object {
         /** The revision of the spec this kit checks (§3). */
-        const val REVISION = 2
+        const val REVISION = 3
 
         fun sourceIdOf(key: String) = "kit-$key"
 

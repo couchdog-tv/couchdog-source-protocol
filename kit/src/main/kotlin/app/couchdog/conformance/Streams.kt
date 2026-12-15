@@ -81,7 +81,7 @@ internal class Streams(
             if (playable.isEmpty()) skip("none of its films has a playable")
             for (t in playable) each {
                 val id = t.int("id")!!
-                play("titles/$id/play", t.obj("playable")!!.string("version")!!, "film $id") {
+                play("titles/$id/play", t.obj("playable")!!, "film $id") {
                     (get("titles/$id").json as? JsonObject)?.obj("playable")?.string("version")
                 }
             }
@@ -126,7 +126,7 @@ internal class Streams(
             }
             val showId = show.int("id")!!
             val id = e.int("id")!!
-            play("episodes/$id/play", e.obj("playable")!!.string("version")!!, "episode $id of show $showId") {
+            play("episodes/$id/play", e.obj("playable")!!, "episode $id of show $showId") {
                 (get("titles/$showId/episodes", "pictures" to "false").json as? JsonObject)?.objects("episodes")
                     ?.firstOrNull { it.int("id") == id }?.obj("playable")?.string("version")
             }
@@ -138,11 +138,13 @@ internal class Streams(
     }
 
     /**
-     * [path]'s `Play` (§6.7): valid, with [version] (as the listing had it; on a difference, [reread] reads it again,
-     * and only a difference that stays fails), on addresses Couchdog would reach, and answering as its form says when
-     * fetched with its headers: a file a range request, a playlist or manifest its start.
+     * [path]'s `Play` (§6.7): valid, with the version [listed] has (on a difference, [reread] reads it again, and only a
+     * difference that stays fails) and, where both give them, its credit and licence (revision 3); on addresses
+     * Couchdog would reach, and answering as its form says when fetched with its headers: a file a range request, a
+     * playlist or manifest its start.
      */
-    private fun Checking.play(path: String, version: String, what: String, reread: () -> String?) {
+    private fun Checking.play(path: String, listed: JsonObject, what: String, reread: () -> String?) {
+        val version = listed.string("version")!!
         val answer = get(path)
         // Its headers may carry a secret: kept out of what's shown before anything quotes the answer.
         (answer.json as? JsonObject)?.obj("headers")?.forEach { (name, value) ->
@@ -153,6 +155,14 @@ internal class Streams(
         if (said != version) {
             val again = reread()
             expect(said == again) { "$what's play has version $said, and its listing says $version${if (again != version) ", then $again" else ""}: the same, unless it changed between the two reads (§6.7)" }
+        } else {
+            for (field in listOf("credit", "licence")) {
+                val inList = listed.string(field)
+                val inPlay = play.string(field)
+                if (inList != null && inPlay != null) {
+                    expect(inList == inPlay) { "$what's $field is \"$inPlay\" in its play and \"$inList\" in its listing: the same in both (§6.7, revision 3)" }
+                }
+            }
         }
         val headers = play.stringMap("headers")
         val url = play.string("url")!!

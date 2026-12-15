@@ -67,6 +67,7 @@ a connector is recognised on the network. It says nothing secret. Answer: `hands
   `play_limit` and `not_in_region`; `follow` with absent or empty `seasons` following a show with nothing wanted
   (§6.2); `seasons: "all"` and `future` for `get` and `follow`, with the `follows_future` piece (§6.1); the health
   state `needs_setup` (§8); and where connectors listen and how they're found (§5).
+- **Revision 3** adds a playable's `credit` and `licence` (§6.7), so a title's page can show them without a Play.
 - **Older Couchdogs**: a Couchdog names in its pairing request only the sources it will use, and the connector answers
   only those (§5). A revision-1 Couchdog never names a stream source (a `gives` it doesn't know isn't used, §1), so it
   never sees `"roots": []`.
@@ -297,8 +298,10 @@ if it can look titles up, `finds_titles`; it never lists one of the library's (`
 `searches_again`, `deletes`, `changes_quality`, `chooses_episodes`, `fixes_stuck`, `renames`, `controls_downloads`,
 `follows_tvdb`).
 
-- **What can be played** is on the film or episode: `playable`, `{version, lengthMs?}`, present while it can be
-  played now and absent while it can't (not yet, or no longer). `wanted` is always `false`.
+- **What can be played** is on the film or episode: `playable`, `{version, lengthMs?, credit?, licence?}`, present
+  while it can be played now and absent while it can't (not yet, or no longer). `wanted` is always `false`.
+  - `credit` and `licence` (revision 3): as on the `Play` below, given here so a title's page shows them without asking
+    for a Play, which would count as a play. A source that has them sends them in both places, the same.
   - A film with a `playable` has `hasFile: true`.
   - A show has `hasFile: true` when any of its episodes is playable, and its title's and each season's `files` count
     its playable episodes. `playable` on a show's title is ignored.
