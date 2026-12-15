@@ -540,7 +540,8 @@ The rules a connector keeps:
   not, it drops it and answers `409`, getting the newer one.
 - **A new version that doesn't start well is gone back from**, by the connector itself, and that release isn't tried
   again: its `problem` stands until a newer release is out. How it goes back is the connector's own;
-  `launcher/README.md` in this repository describes one way, with a launcher any connector can copy.
+  one way is [relaunch](https://github.com/couchdog-tv/relaunch), a launcher any connector can take, and
+  `launcher/README.md` in this repository says how a connector keeps this section with it.
 
 What Couchdog does (so a connector knows what to expect): it asks at night, when nothing is playing, or when its owner
 taps Update now (then as soon as the update is ready and nothing is playing); it restarts one program at a time,
