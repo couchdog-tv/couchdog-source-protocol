@@ -120,7 +120,8 @@ Rules:
   some out. The connector answers for the sources named, and no others. A key the connector doesn't have is
   `unknown_source`.
 - **Adopting** an id: the connector accepts only when its source keeps the same ids the old one did (pointed at the
-  same program and library), else `cannot_adopt`.
+  same program and library), else `cannot_adopt`. A stream source accepts it only from the same Couchdog
+  `instance` pairing again with the same `sourceId`.
 - **Path space**: Couchdog names the space every path is in (`library`: its own folders; `media_server`: the paths its
   media server lists) and its root folders there. The connector maps its own paths into that space. Each root folder
   it answers with must be one of Couchdog's roots or inside one, by whole path segments (`/data/tv/Anime` is inside
@@ -128,7 +129,8 @@ Rules:
   (`/data/tv`, or on Windows `D:\Media\TV`, either slash, its letters' case not counting), and never has a `.` or `..`
   segment. Couchdog ignores, and logs, any path a connector later sends that isn't inside the roots it answered with.
   A **stream source** (§6.7) has no files, so it always answers with no roots (`"roots": []`), and Couchdog accepts
-  that from it alone; every other source answers at least one.
+  that from it alone; every other source answers at least one. The request's `space` is sent all the same, and a
+  stream source ignores it.
 - **Tokens** are sent as `Authorization: Bearer <token>`, at least 32 characters, random. One pair per pairing. The
   connector refuses a call for a `SourceId` its token wasn't paired for (`forbidden`), and Couchdog refuses events for
   one.
@@ -219,8 +221,10 @@ Every `POST` and `DELETE` above is an **action**, except `POST downloads/status`
 `downloads/describe`, which are reads sent as `POST` for their bodies: they change nothing, need no key, may be retried
 and get a read's timeout. An action carries an `Idempotency-Key` header (at most 64 characters), new for each call
 Couchdog makes for something a person did: one key per call, never the same key on two calls, even when one thing a
-person did takes several. The key is checked after the token and before anything else: without one, or with a longer
-one, the answer is `bad_request`.
+person did takes several. A source checks an action in this order: the token; then the key, whose absence or
+excess length (more than 64 characters) is `bad_request`; then whether it has the call at all (`unsupported`, §6.2,
+§6.7); then the key's earlier use (below); then the rest. So a stream source's `get` without a key is `bad_request`,
+and with a key `unsupported`.
 - A key is the source's, within its pairing, and kept at least 24 hours.
 - The same key again, on the same call (method and path) with the same body (compared as JSON values, so its fields'
   order and spacing don't count), gets the first answer again and does nothing more. On another call, or with another
@@ -305,8 +309,8 @@ if it can look titles up, `finds_titles`; it never lists one of the library's (`
   private address. Couchdog follows a redirect only to `https`, or within the connector's own origin, and never
   carries `headers` to another origin.
 - **Refusals**: a film or episode without a `playable` is `not_found`; the account's streams all in use is
-  `play_limit` (409, and it may carry `Retry-After`); not available where Couchdog is, `not_in_region` (451). `said`
-  names it for the person.
+  `play_limit` (409, and it may carry `Retry-After`); not available where Couchdog is, `not_in_region` (451); the
+  provider behind the source not answering now, `not_ready` (503). `said` names it for the person.
 - **`reads_ahead`** (a piece): Couchdog may read a stream outside a play, to work out ahead what a first play needs
   (its tracks, intros and credits, black bars, seek-bar pictures), at most two streams of a source at a time. Reading
   ahead counts against the source's streams: plays go first, and Couchdog stops reading ahead from a source that
@@ -314,7 +318,8 @@ if it can look titles up, `finds_titles`; it never lists one of the library's (`
   what the play needs.
 - **`playable_changed`** (an event, §7): what can be played of a title changed (a film's or episodes' `playable`
   came, went, or got a new version). Couchdog reads the title, and the episodes named, again; for a show with no
-  `episodes` named, all its episodes. A title the source no longer lists at all is `not_found` there.
+  `episodes` named, all its episodes. A title the source no longer lists at all is `not_found` there. A new title is
+  announced the same way (its `playable` came), since `imported` and `imports` don't apply to a stream source.
 - **One playable** per film or episode is all revision 2 offers: its qualities and languages go inside one HLS or DASH
   presentation. Alternatives may come in a later revision.
 
@@ -377,7 +382,7 @@ Events (`events.json#/$defs/Event`), each `{seq, at, type, ...}`:
 | `files_renamed` | `renames: [{from, to}]` | the same files at new paths |
 | `files_replaced` | `replacements: [{from, to}]` | an upgrade replaced files; sent after their `files_gone` |
 | `test` | | asked for with `POST events/test`: nothing happened |
-| `playable_changed` | `title`, `episodes?` (ids) | revision 2: what can be played of the title changed (§6.7) |
+| `playable_changed` | `title`, `episodes?` (ids) | revision 2: what can be played of the title changed, a new title included (§6.7) |
 
 Paths are in the pairing's path space (§5). An `imported` event's `at` is the import's own time, to the millisecond
 the same as its entries in `GET imports` (§6.1), and never changes, so Couchdog never tells the same import twice. A
@@ -386,7 +391,8 @@ show source's `imported` event always lists its `episodes`, one for each episode
 ## 8. Health
 
 `GET health` → `Health`: `state` is `fine`, `problems` (with `said`: its own words for each, "the provider refused
-the password") or `cannot_tell`. `reachesCouchdog` is false when its events can't be delivered (Couchdog not answering,
+the password") or `cannot_tell`. A source that `cannot_tell` may still serve titles and plays (§6.7) from what it last
+read. `reachesCouchdog` is false when its events can't be delivered (Couchdog not answering,
 or refusing its token). `eventsSent` is the last number it has written in each of its streams, by stream id, so
 Couchdog can tell when events are waiting. Couchdog adds "not answering" itself when a source doesn't answer within
 5 s.
