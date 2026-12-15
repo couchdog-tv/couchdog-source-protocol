@@ -114,20 +114,25 @@ of it that reaps (`tini --`, or `docker run --init`). Its own file must keep LF 
 2. Download the bundle to a file of its own in `LAUNCHER_HOME`, not named `.download.*` (which the launcher deletes),
    named by the release's sha256 so a changed release starts afresh. Resume a partial download with `Range`, from the
    list's address each time (never a redirect's, which may have expired), accepting a `206` only when its
-   `Content-Range` starts where the file ends and its total is the list's size; a `200` starts again from nothing.
-   Network failures are tried again, at most an hour apart.
+   `Content-Range` starts where the file ends and its total is the list's size; a `200` starts again from nothing; a
+   `416` drops the partial and starts again (a partial already the list's size goes straight to the checks, without
+   asking). Network failures are tried again, at most an hour apart.
 3. **Check it**: `size` and `sha256` as the list says; the signature with `LAUNCHER_PUBLIC_KEY`; its `bundle.info`:
    this program's `name`, the `code` the list names, newer than this version's. A bundle that fails these isn't
-   downloaded again until the list names another (§9's `problem`).
+   downloaded again until the list names another (§9's `problem`). A failure of this machine's own (a full disk, a
+   folder it can't write) is a `problem` too, said in words, but tried again once the program restarts: it isn't the
+   release's fault.
 4. Keep it **ready**: the checked bundle and its signature in a folder of their own, made whole and renamed into place.
 
 **Switching**, when Couchdog asks and a ready update is there:
 
 1. Read the list afresh. Switch only if the ready bundle is still the list's newest (its `code` and `sha256`), newer
    than this version, and for a runtime this one has; else drop it and answer `409`, getting the newer one.
-2. Rename it to `staged/` in one step (one staged before and never taken in is replaced), answer `202`, and stop.
+2. Note which release it's switching to (its code and version, in a file of its own), rename it to `staged/` in one
+   step (one staged before and never taken in is replaced), answer `202`, and stop.
 3. **Coming back**, read `outcome`: a `rolled-back` or `refused` for that release is the `problem` to tell, until a
-   newer release is out.
+   newer release is out. A bundle the launcher refuses before unpacking it has no `version=` in `outcome`: the note
+   from step 2 says which release it was.
 
 At start, drop a ready update that's no newer than the version running (a newer image came), for a runtime this one
 hasn't, or whose signature this image's key doesn't take.
