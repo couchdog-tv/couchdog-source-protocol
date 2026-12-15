@@ -118,8 +118,8 @@ Rules:
   `/data/tv`; `/data/tv2` isn't), else `path_mismatch`, naming the folder. Every path is absolute in its space
   (`/data/tv`, or on Windows `D:\Media\TV`, either slash, its letters' case not counting), and never has a `.` or `..`
   segment. Couchdog ignores, and logs, any path a connector later sends that isn't inside the roots it answered with.
-  A **stream source** (§6.7) has no files, so it answers with no roots (`"roots": []`), and Couchdog accepts that
-  from it alone; every other source answers at least one.
+  A **stream source** (§6.7) has no files, so it always answers with no roots (`"roots": []`), and Couchdog accepts
+  that from it alone; every other source answers at least one.
 - **Tokens** are sent as `Authorization: Bearer <token>`, at least 32 characters, random. One pair per pairing. The
   connector refuses a call for a `SourceId` its token wasn't paired for (`forbidden`), and Couchdog refuses events for
   one.
@@ -266,8 +266,10 @@ library. Its `speed` is `right_away`: a title is ready as soon as it's listed.
   - `url` and `form`: `file` (one file, answering range requests), `hls` (a playlist) or `dash` (a manifest). No
     DRM: a stream Couchdog can't read isn't listed.
   - `headers`: sent with every request for `url`, and for whatever its playlist or manifest names on the same host.
-  - `expires`: until when `url` (and what it names) can be read, at least 10 minutes after the answer; without it,
-    at least 6 hours.
+  - `expires`: until when `url` (and what it names) can be read, at least 10 minutes after the answer (allowing a
+    minute for the two clocks to differ); without it, at least 6 hours.
+  - **Trust**: a `url` on the connector's own address is reached as the connector is (over HTTPS, its pinned
+    certificate, §5); any other is an ordinary HTTPS address, trusted as the web is.
   - `version`: as on the title or episode. One that differs means it changed between the two reads; Couchdog reads
     the title again.
   - Optional, each sparing Couchdog a read of the stream: `lengthMs`, `sizeBytes`, `tracks` (`kind`, `codec`,
@@ -310,6 +312,9 @@ at most 100 events in the order they happened. Answer: `EventAnswer`, `{taken}`.
   - Then, if it's still short of the batch (`gone`, or events that stopped short without it), it takes the stream from
     the batch's first number (`taken` becomes that number less one), and says in the source's health that events
     were lost.
+
+  A stream source has no imports (§6.7): across a gap, Couchdog reads its titles again instead, which is also how a
+  lost `streams_changed` is made good.
 
   Only imports are caught up across such a gap: anything else in it (files gone, renamed or replaced, a download
   stuck) is lost, as with a new stream. So a gap never stops a stream for good.
