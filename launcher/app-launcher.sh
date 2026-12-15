@@ -1,8 +1,8 @@
 #!/bin/sh
-# app-launcher 1: runs the newest good version of an app, and lets the app update itself (issue #752).
+# app-launcher 1: runs the newest good version of an app, and lets the app update itself.
 #
-# Nothing in it is Couchdog's: the app is named by its settings, below, and any app that follows docs/app-updates.md
-# (Couchdog's server, its connectors) can be run by it, in a container (as its entrypoint, behind tini) or under systemd.
+# Nothing in it is Couchdog's: the app is named by its settings, below, and any app that follows launcher/README.md in
+# couchdog-source-protocol (Couchdog's server, its connectors) can be run by it, in a container (as its entrypoint, behind tini) or under systemd.
 # A copy of this file is all another project needs: keep its first line's number, which says which version it is.
 #
 # What runs is only ever what a signed bundle holds (or what it was installed with): each version is kept as its signed
@@ -41,6 +41,8 @@
 #   LAUNCHER_RELEASES      the app's update list, passed on to the app; the launcher itself never reads it
 # The app gets them all, and LAUNCHER_VERSION (this file's), LAUNCHER_APP_DIR and LAUNCHER_APP_CODE (what runs), and
 # LAUNCHER_ON_TRIAL (true while it hasn't been healthy here yet: an app makes no change it can't undo until healthy).
+# Once it's healthy, the launcher writes $LAUNCHER_HOME/versions/$LAUNCHER_APP_CODE/.good, which an app on trial may
+# watch for to know its trial is over: that name and place are part of this contract (launcher/README.md).
 #
 # Needs: a POSIX sh, openssl, tar and gzip, sed, sort, cp, date. Its own line endings must be LF.
 set -u
