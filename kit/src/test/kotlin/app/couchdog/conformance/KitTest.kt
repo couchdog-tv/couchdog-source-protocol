@@ -20,16 +20,18 @@ class KitTest {
     /** A fake that sends its events again quickly, and is slow (when broken so) past what the kit waits for. */
     private fun fake(
         breakages: Set<Breakage> = emptySet(),
-        revision: Int? = null,
+        revision: Int = 2,
         pruned: Int = 0,
         eventsAge: kotlin.time.Duration = kotlin.time.Duration.ZERO,
         streams: Boolean = false,
         library: Boolean = true,
         playHeaders: Map<String, String> = emptyMap(),
         showsPlayable: Boolean = true,
+        needsSetup: Boolean = false,
     ) = FakeSource(
-        breakages, slow = 3.seconds, streams = streams, library = library, revision = revision ?: if (streams) 2 else 1,
+        breakages, slow = 3.seconds, streams = streams, library = library, revision = revision,
         retry = 50.milliseconds, pruned = pruned, eventsAge = eventsAge, playHeaders = playHeaders, showsPlayable = showsPlayable,
+        needsSetup = needsSetup,
     )
 
     /** A run that acts on nothing: a fake of stream sources alone has no titles to get. */
@@ -82,7 +84,7 @@ class KitTest {
             "films.events.after-taken", "events.strays", "shows.events.imports-match", "shows.actions.key-missing", "films.actions.key-too-long",
             "shows.actions.unsupported", "films.actions.not-found", "shows.idempotency.repeat", "films.idempotency.conflict",
             "shows.idempotency.concurrent", "films.act.get", "films.act.get.claim", "shows.act.get.claim", "films.act.get.repeat", "shows.act.get.again", "shows.act.search",
-            "shows.act.rename", "shows.act.choose", "films.act.quality", "shows.act.stop", "films.act.stop", "films.act.delete")) {
+            "shows.act.rename", "shows.act.choose", "shows.act.get.all", "shows.act.get.future", "shows.actions.future", "films.actions.future", "films.act.quality", "shows.act.stop", "films.act.stop", "films.act.delete")) {
             assertEquals(listOf(Outcome.PASS), report.outcome(id), id)
         }
     }
@@ -230,6 +232,19 @@ class KitTest {
         val report = run(fake, options = { it.copy(actOn = listOf(ActOn("stream-films", "tmdb", "71007"))) })
         assertTrue(report.cannotRun!!.contains("gives a stream"), report.cannotRun)
         assertFalse(fake.changed, "the fake was changed")
+    }
+
+    @Test
+    fun `a revision-1 connector isn't asked for revision 2's seasons or future`() {
+        val report = run(fake(revision = 1))
+        assertEquals(0, report.failed, report.results.filter { it.outcome == Outcome.FAIL }.toString())
+        assertTrue(report.results.none { it.id.endsWith(".act.get.all") || it.id.endsWith(".actions.future") })
+    }
+
+    @Test
+    fun `a source that needs setting up says so in its health, and that's no failure`() {
+        val report = run(fake(needsSetup = true))
+        assertEquals(0, report.failed, report.results.filter { it.outcome == Outcome.FAIL }.toString())
     }
 
     @ParameterizedTest

@@ -65,6 +65,9 @@ class Kit(private val options: Options, private val report: Report) {
     private val address = options.address.trimEnd('/')
     private lateinit var wire: Wire
     private var token: String? = null
+
+    /** The revision the connector says it's written to (§3): what's checked of it is what that revision defines. */
+    private var revision = 1
     private val eventsToken = randomToken()
     private val standIn = StandIn(eventsToken)
     private var couchdog: StandIn.Started? = null
@@ -86,7 +89,7 @@ class Kit(private val options: Options, private val report: Report) {
             val paired = pair(handshake)
             for (source in paired) Reads(wire, token!!, source, options, report).run()
             Events(wire, token!!, paired, standIn, couchdog!!.address, options, report).run()
-            Actions(wire, token!!, paired, options, report).run()
+            Actions(wire, token!!, paired, options, report, revision).run()
             tokens(paired.first())
             unpair(paired.first())
         } catch (e: CannotRun) {
@@ -139,6 +142,7 @@ class Kit(private val options: Options, private val report: Report) {
             ?: throw Stop("its versions can't be read")
         if (1 !in majors.first) throw CannotRun("it speaks majors ${majors.first}, and this kit checks major 1: use a newer kit")
         if (majors.second > REVISION) throw CannotRun("it's written to revision ${majors.second}, and this kit knows revision $REVISION: use a newer kit")
+        revision = majors.second
         (majors.first - 1).takeIf { it.isNotEmpty() }?.let { report.note("It also lists majors $it, which this kit doesn't check: use a newer kit for those") }
         val streams = handshake.objects("sources").filter { it.string("gives") == STREAM }
         if (streams.isNotEmpty()) report.check("handshake.streams", "§3, §6.7", "Its stream sources are right_away, list none of the library's pieces, and it's written to revision 2 or later") {
@@ -348,6 +352,7 @@ class Kit(private val options: Options, private val report: Report) {
         fun randomToken(): String = ByteArray(32).also(random::nextBytes).let { Base64.getUrlEncoder().withoutPadding().encodeToString(it) }
 
         val NOT_CHECKED = listOf(
+            "finding connectors: their default ports (8789, 8790) and mDNS advertising (§5); the kit is given the address",
             "the actions that need a download in flight or files to act on: replace, delete-files, fix and follow (§6.2)",
             "controls_downloads: never sent, since a connector that mistook its item would pause every download, and a run can't learn an item of its own (§6.2)",
             "in_progress when the source is slow (the kit accepts it, or the first answer, for the same key sent twice at once), and keys kept 24 hours (§6.4)",

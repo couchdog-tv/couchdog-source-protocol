@@ -65,7 +65,8 @@
         "renames",
         "controls_downloads",
         "follows_tvdb",
-        "reads_ahead"
+        "reads_ahead",
+        "follows_future"
       ]
     },
     "SetupField": {
@@ -295,6 +296,9 @@
         },
         "playable": {
           "$ref": "types.json#/$defs/Playable"
+        },
+        "future": {
+          "type": "boolean"
         }
       },
       "required": [

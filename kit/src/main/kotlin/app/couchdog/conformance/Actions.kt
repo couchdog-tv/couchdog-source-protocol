@@ -33,6 +33,8 @@ internal class Actions(
     private val sources: List<Paired>,
     private val options: Options,
     private val report: Report,
+    /** The connector's revision: `"all"` and `future` come in revision 2 (§6.1). */
+    private val revision: Int = 1,
 ) {
     private val timeouts = options.timeouts
 
@@ -73,6 +75,16 @@ internal class Actions(
                 } catch (e: CheckFailed) {
                     fail("$piece isn't listed: ${e.message}")
                 }
+            }
+        }
+        if (revision >= 2 && !source.givesStream) {
+            val follows = "follows_future" in source.pieces
+            report.check(
+                "${source.key}.actions.future", "§6.1, §6.4",
+                if (follows) "get with future, from a source listing follows_future, reaches the title: not_found for none" else "get with future, from a source not listing follows_future, is unsupported",
+            ) {
+                val body = buildJsonObject { put("ids", buildJsonObject { put("couchdogkit", "none") }); put("future", true) }
+                refused(send(source, Call("POST", "get", body)), if (follows) "not_found" else "unsupported")
             }
         }
         report.check("${source.key}.actions.not-found", "§6.4", "An action on something it doesn't have is not_found") {
@@ -204,6 +216,7 @@ internal class Actions(
             expect(claim.ints("seasons").isEmpty()) { "it claims seasons ${claim.ints("seasons")} again" }
             expect(claim.string("alreadyWanted") == "true" || claim.string("alreadyHere") == "true") { "neither alreadyWanted nor alreadyHere: $claim" }
         }
+        if (show && revision >= 2) seasonsAndFuture(source, ids, title)
         val current = runCatching { (wire.call("GET", root(source) + "titles/$title", timeouts.read, token = token).json as? JsonObject) }.getOrNull()
         fun piece(piece: String, id: String, what: String, call: Call) {
             if (piece !in source.pieces) return
@@ -219,20 +232,50 @@ internal class Actions(
         if (show) piece("chooses_episodes", "choose", "POST titles/{id}/seasons/1/choose, wanted as it is", Call("POST", "titles/$title/seasons/1/choose", buildJsonObject { put("wanted", true); put("search", false) }))
 
         report.check("${source.key}.act.stop", "§6.1", "POST stop: it's no longer wanted, and stays") {
-            val body = buildJsonObject { put("ids", ids); if (show) put("season", 1) }
+            // The whole title: everything this run got for it.
+            val body = buildJsonObject { put("ids", ids) }
             validObject(send(source, Call("POST", "stop", body)).also { did(source, Call("POST", "stop", body), it) }, "types.json#/\$defs/Said")
             val after = validObject(wire.call("GET", root(source) + "titles/$title", timeouts.read, token = token), "types.json#/\$defs/Title")
-            if (show) {
-                val season = after.objects("seasons").firstOrNull { it.int("number") == 1 }
-                expect(season?.string("wanted") != "true") { "season 1 is still wanted after stop" }
-            } else {
-                expect(after.string("wanted") != "true") { "it's still wanted after stop" }
-            }
+            expect(after.string("wanted") != "true") { "it's still wanted after stop" }
+            expect(after.string("future") != "true") { "it still follows the seasons to come after stop (future: true): stop without a season ends it" }
         }
         if (options.mayDelete && "deletes" in source.pieces) {
             report.check("${source.key}.act.delete", "§6.2 deletes", "DELETE titles/{id} (--may-delete): it's gone from its titles") {
                 validObject(send(source, Call("DELETE", "titles/$title")).also { did(source, Call("DELETE", "titles/$title"), it) }, "types.json#/\$defs/Said")
                 refused(wire.call("GET", root(source) + "titles/$title", timeouts.read, token = token), "not_found")
+            }
+        }
+    }
+
+    /** Revision 2's `seasons: "all"` and `future` (§6.1), on a show the run got. */
+    private fun seasonsAndFuture(source: Paired, ids: JsonObject, title: Int) {
+        fun Checking.seasons() = validObject(wire.call("GET", root(source) + "titles/$title", timeouts.read, token = token), "types.json#/\$defs/Title").objects("seasons")
+        report.check("${source.key}.act.get.all", "§6.1", "POST get with seasons \"all\": every regular season its catalogue lists, claimed as numbers, specials not") {
+            val before = seasons()
+            // Every regular season with an episode aired now: never specials, never seasons to come (§6.1).
+            val regular = before.filter { (it.int("number") ?: 0) > 0 && (it.int("aired") ?: 0) > 0 }.mapNotNull { it.int("number") }.toSet()
+            val wanted = before.filter { it.string("wanted") == "true" }.mapNotNull { it.int("number") }.toSet()
+            val body = buildJsonObject { put("ids", ids); put("seasons", "all") }
+            val claim = validObject(send(source, Call("POST", "get", body)).also { did(source, Call("POST", "get", body), it) }, "calls.json#/\$defs/GetAnswer").obj("claim")!!
+            val claimed = claim.ints("seasons").toSet()
+            expect(0 !in claimed) { "\"all\" claimed specials (season 0)" }
+            expect(claimed == regular - wanted) { "\"all\" claimed $claimed; its regular seasons with an episode aired are $regular, of which $wanted were wanted" }
+            val notWanted = seasons().filter { it.int("number") in regular && it.string("wanted") != "true" }.map { it.int("number") }
+            expect(notWanted.isEmpty()) { "after \"all\", seasons $notWanted aren't wanted" }
+        }
+        if ("follows_future" in source.pieces) {
+            report.check("${source.key}.act.get.future", "§6.1 follows_future", "POST get with future, from a source listing follows_future: taken") {
+                val body = buildJsonObject { put("ids", ids); put("seasons", JsonArray(emptyList())); put("future", true) }
+                validObject(send(source, Call("POST", "get", body)).also { did(source, Call("POST", "get", body), it) }, "calls.json#/\$defs/GetAnswer")
+                val after = validObject(wire.call("GET", root(source) + "titles/$title", timeouts.read, token = token), "types.json#/\$defs/Title")
+                expect(after.string("future") == "true") { "after get with future, its title says future ${after.string("future") ?: "(absent)"}, not true" }
+            }
+        } else {
+            report.check("${source.key}.act.get.future", "§6.1, §6.4", "POST get with future, from a source not listing follows_future: unsupported, nothing done") {
+                val before = seasons().map { it.int("number") to it.string("wanted") }
+                val body = buildJsonObject { put("ids", ids); put("future", true) }
+                refused(send(source, Call("POST", "get", body)).also { did(source, Call("POST", "get", body), it) }, "unsupported")
+                expect(seasons().map { it.int("number") to it.string("wanted") } == before) { "its seasons changed, though it answered unsupported" }
             }
         }
     }
