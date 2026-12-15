@@ -40,6 +40,7 @@ internal class Events(
         for ((source, log) in logs) {
             checks(source, log, source in quiet)
             testArrived(source, log, asked.getValue(source))
+            importsMatch(source, log, source in quiet)
         }
         standIn.read { standIn.noise }.takeIf { it > 0 }?.let {
             report.note(
@@ -114,6 +115,42 @@ internal class Events(
         return Asked(written, problems)
     }
 
+    /**
+     * Each `imported` event it sent, and the same import's entry in `GET imports`, carry the identical `at` (spec §6.1,
+     * §7): how Couchdog knows an import it already told.
+     */
+    private fun importsMatch(source: Paired, log: StandIn.StreamLog, quiet: Boolean) {
+        report.check("${source.key}.events.imports-match", "§6.1, §7", "Its imported events and GET imports carry the identical at for each import") {
+            if (quiet) skip("no events")
+            val imported = standIn.read { log.events.values.filter { it.string("type") == "imported" } }
+            if (imported.isEmpty()) skip("it sent no imported event during the run, so there was none to compare")
+            val earliest = imported.mapNotNull { runCatching { Instant.parse(it.string("at")) }.getOrNull() }.minOrNull() ?: fail("no readable at")
+            val entries = validObject(
+                wire.call("GET", root(source) + "imports", timeouts.read, listOf("since" to earliest.toString()), token),
+                "calls.json#/\$defs/Imports",
+            ).objects("imports")
+            for (e in imported) {
+                val title = e.int("title")
+                val at = e.string("at")
+                val episodes = e.objects("episodes")
+                // A show's import, episode by episode (its event lists them, §7); a film's, the title.
+                if (source.kind == "show" && episodes.isEmpty()) continue
+                val wanted = if (episodes.isEmpty()) listOf<Pair<Int?, Int?>>(null to null) else episodes.map { it.int("season") to it.int("number") }
+                for ((season, number) in wanted) {
+                    val same = entries.filter { it.int("title") == title && it.int("season") == season && it.int("number") == number }
+                    val what = "title $title${season?.let { " S${it}E$number" } ?: ""}"
+                    if (same.isEmpty()) {
+                        expect(false) { "event ${e.long("seq")} imported $what at $at, and GET imports since $earliest has no entry for it" }
+                    } else {
+                        // The same instant to the millisecond, however each is written (§6.1).
+                        val ms = millis(at)
+                        expect(ms != null && same.any { millis(it.string("at")) == ms }) { "event ${e.long("seq")} imported $what at $at; GET imports has it at ${same.map { it.string("at") }}" }
+                    }
+                }
+            }
+        }
+    }
+
     private fun testArrived(source: Paired, log: StandIn.StreamLog, asked: Asked) {
         report.check("${source.key}.events.test", "§7", "POST events/test answers Said, and its test event arrives") {
             asked.problems.forEach { expect(false) { it } }
@@ -127,6 +164,11 @@ internal class Events(
             if (quiet) skip("no events")
             standIn.read { log.problems.distinct() }.forEach { expect(false) { it } }
             val firstSeq = standIn.read { log.batches.firstOrNull()?.seqs?.firstOrNull() }
+            if (source.kind == "show") {
+                standIn.read { log.events.values.filter { it.string("type") == "imported" && it.objects("episodes").isEmpty() } }.take(SHOWN).forEach { e ->
+                    expect(false) { "event ${e.long("seq")}: a show's imported event lists its episodes (§7)" }
+                }
+            }
             expect(firstSeq == null || firstSeq == 1L || standIn.read { log.gone }) { "its stream's first batch started at $firstSeq: a new stream starts at 1" }
         }
         report.check("${source.key}.events.kept", "§7", "It keeps its events for 7 days: none gone that were written since") {
@@ -196,6 +238,9 @@ internal class Events(
     private companion object {
         const val EVENTS_PAGE = 100
         const val KEPT_DAYS = 7L
+        const val SHOWN = 5
+
+        fun millis(at: String?): Instant? = at?.let { runCatching { Instant.parse(it).truncatedTo(java.time.temporal.ChronoUnit.MILLIS) }.getOrNull() }
 
         /** Test events asked for on each stream: more than one, so a batch can be taken in part. */
         const val TESTS = 3

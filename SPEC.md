@@ -154,6 +154,11 @@ Under `/couchdog/v1/sources/{sourceId}/`. Schemas: `calls.json` (named below by 
 - **`titles` comes in pages**, in order of id: `after` (an id; none for the first page) and `limit` (default 500, at
   most 1000; a larger one is read as 1000). The answer has `next` (the `after` for the next page) while there are
   more.
+- **`imports`**: each entry is one import (a film, or a show's episode), at the time it came in. `since` is inclusive
+  (an import at exactly `since` is in the answer) and `until` exclusive. An import's time never changes, and its entry
+  here and its `imported` event (§7) carry the same time, to the millisecond: however each is written (§1), they read
+  as the same instant, and a source that keeps finer times keeps them, but an import is known by its time truncated
+  to the millisecond. Couchdog knows an import it already told by its source, title, episode and that time.
 - **`get`** names the title by `ids`. `seasons` are the ones asked for (Couchdog has already decided how many). With
   `episode`, `seasons` is exactly one season and only that episode is asked for. `shown` is how Couchdog showed the
   episode, for a source that wants it. The answer: the source's `title` id; the `episodes` it now wants (ids; empty for
@@ -285,7 +290,7 @@ Events (`events.json#/$defs/Event`), each `{seq, at, type, ...}`:
 
 | `type` | Fields | Meaning |
 |---|---|---|
-| `imported` | `title`, `episodes?` | the first copy of something arrived (not an upgrade) |
+| `imported` | `title`, `episodes` (a show's; none for a film) | the first copy of something arrived (not an upgrade) |
 | `stuck` | `title`, `episodes?`, `item?`, `problem?`, `name?` | a download it can't finish on its own |
 | `changed` | `title?` | anything else that changes a download: a copy found, a failure, something deleted |
 | `files_gone` | `paths` | files (or a title's whole folder) left the library |
@@ -293,7 +298,9 @@ Events (`events.json#/$defs/Event`), each `{seq, at, type, ...}`:
 | `files_replaced` | `replacements: [{from, to}]` | an upgrade replaced files; sent after their `files_gone` |
 | `test` | | asked for with `POST events/test`: nothing happened |
 
-Paths are in the pairing's path space (§5).
+Paths are in the pairing's path space (§5). An `imported` event's `at` is the import's own time, to the millisecond
+the same as its entries in `GET imports` (§6.1), and never changes, so Couchdog never tells the same import twice. A
+show source's `imported` event always lists its `episodes`, one for each episode imported.
 
 ## 8. Health
 
