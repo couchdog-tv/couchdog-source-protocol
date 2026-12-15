@@ -118,8 +118,11 @@ internal class Streams(
         }
         report.note("Read the episodes of ${read.map { it.int("title") }.distinct().size} of its ${titles.orEmpty().size} shows${playable?.let { (show, e) -> "; checking episode ${e.int("id")} of show ${show.int("id")}" } ?: ""}")
         report.check(id("streams.episode"), "§6.7", "GET episodes/{id}/play: a Play with the episode's version, its URL answering as its form says") {
-            val (show, e) = playable ?: if (read.isEmpty()) skip("no episodes read") else {
-                fail("none of the ${read.size} episodes read, of shows ${read.map { it.int("title") }.distinct()}, has a playable")
+            val (show, e) = playable ?: when {
+                read.isEmpty() -> skip("no episodes read")
+                // Nothing playable yet is honest (§6.7); seasons that count playable episodes with none to play aren't.
+                counted.isEmpty() -> skip("every season's files is 0: none of its episodes is playable yet")
+                else -> fail("its seasons count playable episodes, and none of the ${read.size} episodes read, of shows ${read.map { it.int("title") }.distinct()}, has a playable")
             }
             val showId = show.int("id")!!
             val id = e.int("id")!!
@@ -157,7 +160,7 @@ internal class Streams(
         play.objects("subtitles").forEach { s -> each { address(s.string("url")!!, "$what's subtitles") } }
         play.obj("previews")?.let { p -> each { address(p.string("url")!!, "$what's previews") } }
         when (val form = play.string("form")) {
-            "file" -> file(wire.fetch(url, headers + ("Range" to "bytes=0-1023"), timeouts.read, MAX_BYTES), what)
+            "file" -> file(wire.fetch(url, headers, timeouts.read, MAX_BYTES, range = "bytes=0-1023"), what)
             "hls" -> {
                 val got = wire.fetch(url, headers, timeouts.read, MAX_BYTES)
                 if (!got.ok) fail("$what's HLS stream: $got")

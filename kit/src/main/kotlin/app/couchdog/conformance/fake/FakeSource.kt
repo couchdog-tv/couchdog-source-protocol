@@ -160,6 +160,7 @@ enum class Breakage(
     FILE_IGNORES_RANGE("file-ignores-range", "streams.film", "a file play answers a range with the whole file, 200", streams = true),
     SHORT_EXPIRY("short-expiry", "streams.film", "a play's expiresIn is 599", streams = true),
     FORBIDDEN_HEADER("forbidden-header", "streams.film", "a play's headers name Connection", streams = true),
+    EPISODES_NOT_PLAYABLE("episodes-not-playable", "streams.episode", "a show's seasons count playable episodes, and none has a playable", streams = true),
     NON_OWN_HTTP("non-own-http", "streams.film", "a play's URL is plain http on another address than the connector's", streams = true),
 }
 
@@ -179,6 +180,8 @@ class FakeSource(
     private val revision: Int = if (streams) 2 else 1,
     /** Headers its plays carry beside the one their URLs need (a `Referer`, an API version). */
     private val playHeaders: Map<String, String> = emptyMap(),
+    /** Whether its streamed shows have anything to play yet: without, every season's files is 0, which is honest (§6.7). */
+    private val showsPlayable: Boolean = true,
     /** How soon it sends its events again after a failed delivery (spec §7: within a minute). */
     private val retry: Duration = 5.seconds,
     /**
@@ -265,7 +268,7 @@ class FakeSource(
                 (base + added[key].orEmpty()).filter { "$key/${it.id}" !in deleted || broken(Breakage.DELETE_KEEPS) }.map(::now)
             }
 
-        fun episodes(show: JsonObject) = if (stream) Data.streamEpisodes(show, broken(Breakage.EPISODE_WANTED)) else Data.episodes(show)
+        fun episodes(show: JsonObject) = if (stream) Data.streamEpisodes(show, broken(Breakage.EPISODE_WANTED), playable = showsPlayable && !broken(Breakage.EPISODES_NOT_PLAYABLE)) else Data.episodes(show)
 
         private fun now(t: JsonObject): JsonObject {
             // A stream source's titles are never wanted (§6.7): get and stop don't reach them.
@@ -291,7 +294,7 @@ class FakeSource(
             val filmPieces = listOf("reads_ahead") + if (broken(Breakage.STREAM_LIBRARY_PIECE)) listOf("downloads") else emptyList()
             val root = if (broken(Breakage.STREAM_ROOTS)) "/data/streams" else null
             add(Source("stream-films", "movie", "Streamed films", filmPieces, root, Data.streamFilms(broken(Breakage.STREAM_WANTED)), "stream"))
-            add(Source("stream-shows", "show", "Streamed shows", listOf("reads_ahead", "finds_titles"), root, Data.streamShows(broken(Breakage.SEASON_FILES_MISCOUNTED)), "stream"))
+            add(Source("stream-shows", "show", "Streamed shows", listOf("reads_ahead", "finds_titles"), root, Data.streamShows(broken(Breakage.SEASON_FILES_MISCOUNTED), showsPlayable), "stream"))
         }
     }.associateBy { it.key }
 
@@ -1203,7 +1206,8 @@ private object Data {
     }
 
     /** A show with nothing to play yet, and one with two episodes to play and a third not yet. */
-    fun streamShows(miscounted: Boolean) = listOf(streamShow(20, "Signal Hill", 0), streamShow(22, "The Lamplighters", if (miscounted) 3 else 2))
+    fun streamShows(miscounted: Boolean, playable: Boolean) =
+        listOf(streamShow(20, "Signal Hill", 0), streamShow(22, "The Lamplighters", if (!playable) 0 else if (miscounted) 3 else 2))
 
     private fun streamShow(id: Int, name: String, playable: Int) = buildJsonObject {
         put("id", id); put("kind", "show"); putJsonObject("ids") { put("tvdb", "${310000 + id}") }
@@ -1213,12 +1217,12 @@ private object Data {
         putJsonObject("description") { put("name", name); put("year", 2025) }
     }
 
-    fun streamEpisodes(show: JsonObject, wanted: Boolean): List<JsonObject> = (1..3).map { number ->
+    fun streamEpisodes(show: JsonObject, wanted: Boolean, playable: Boolean): List<JsonObject> = (1..3).map { number ->
         val id = show.id * 100 + number
         buildJsonObject {
             put("id", id); put("title", show.id); put("season", 1); put("number", number); put("wanted", wanted && number == 3)
             putJsonObject("description") { put("name", "Episode $number") }
-            if (id in FORMS) putJsonObject("playable") { put("version", "$id-a"); put("lengthMs", 4000) }
+            if (playable && id in FORMS) putJsonObject("playable") { put("version", "$id-a"); put("lengthMs", 4000) }
         }
     }
 

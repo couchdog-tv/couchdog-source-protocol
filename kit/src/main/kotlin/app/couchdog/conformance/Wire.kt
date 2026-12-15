@@ -135,17 +135,21 @@ class Wire(val base: String, pinned: String?) {
 
     /**
      * GETs a Play's [url] (spec §6.7), resolved as [resolve] does, reading at most [maxBytes] of its body within
-     * [timeout] (else [Unanswered]). [headers] go only to [url]'s own origin, on every hop. Redirects are followed by
+     * [timeout] (else [Unanswered]). [headers] (the Play's) go only to [url]'s own origin, on every hop; [range], the
+     * kit's own, goes on every hop. Redirects are followed by
      * hand, as Couchdog follows them: only to `https`, or within the connector's own origin (failing the check for
      * any other). On the connector's own origin, its pinned certificate is the one trusted.
      */
-    fun fetch(url: String, headers: Map<String, String>, timeout: Duration, maxBytes: Int): Fetched {
+    fun fetch(url: String, headers: Map<String, String>, timeout: Duration, maxBytes: Int, range: String? = null): Fetched {
         val origin = resolve(url)
         var at = origin
         repeat(MAX_REDIRECTS + 1) {
             val shown = at.toString().substringBefore('?')
             val request = try {
-                Request.Builder().url(at.toString()).apply { if (sameOrigin(at, origin)) headers.forEach { (k, v) -> header(k, v) } }.get().build()
+                Request.Builder().url(at.toString()).apply {
+                    if (sameOrigin(at, origin)) headers.forEach { (k, v) -> header(k, v) }
+                    range?.let { header("Range", it) }
+                }.get().build()
             } catch (e: IllegalArgumentException) {
                 throw Unanswered("$shown isn't a URL that can be fetched (${e.message})")
             }

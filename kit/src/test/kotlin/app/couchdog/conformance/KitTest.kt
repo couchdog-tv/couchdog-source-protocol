@@ -26,9 +26,10 @@ class KitTest {
         streams: Boolean = false,
         library: Boolean = true,
         playHeaders: Map<String, String> = emptyMap(),
+        showsPlayable: Boolean = true,
     ) = FakeSource(
         breakages, slow = 3.seconds, streams = streams, library = library, revision = revision ?: if (streams) 2 else 1,
-        retry = 50.milliseconds, pruned = pruned, eventsAge = eventsAge, playHeaders = playHeaders,
+        retry = 50.milliseconds, pruned = pruned, eventsAge = eventsAge, playHeaders = playHeaders, showsPlayable = showsPlayable,
     )
 
     /** A run that acts on nothing: a fake of stream sources alone has no titles to get. */
@@ -213,6 +214,14 @@ class KitTest {
         } finally {
             started.stop()
         }
+    }
+
+    @Test
+    fun `shows with nothing playable yet, every season's files 0, are skipped, not failed`() {
+        val report = run(fake(streams = true, library = false, showsPlayable = false), options = noActing)
+        assertEquals(0, report.failed, report.results.filter { it.outcome == Outcome.FAIL }.toString())
+        assertEquals(listOf(Outcome.SKIP), report.outcome("stream-shows.streams.episode"))
+        assertEquals(listOf(Outcome.PASS), report.outcome("stream-shows.streams.episodes"))
     }
 
     @Test
