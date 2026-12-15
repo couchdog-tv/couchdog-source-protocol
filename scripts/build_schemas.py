@@ -223,9 +223,9 @@ calls = {
     # GET and POST /couchdog/v1/update (revision 4, SPEC §9).
     "Update": obj({
         "version": S1,
-        "code": N0,
+        "code": {"type": "integer", "minimum": 1},
         "latest": S1,
-        "latestCode": N0,
+        "latestCode": {"type": "integer", "minimum": 1},
         "behind": B,
         "download": obj({"state": enum("waiting", "downloading", "ready"), "done": N0, "total": N0, "retryAt": TIME},
                         ["state"]),

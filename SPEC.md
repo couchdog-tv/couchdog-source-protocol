@@ -451,13 +451,13 @@ without one).
   "download": { "state": "downloading", "done": 12000000, "total": 34000000 } }
 ```
 
-- `version`: the version running, as people read it. `code`, when it has one: a number that only grows from one
-  release to the next. `latest` and `latestCode`: the newest release it has heard of, once it has. `behind`: that
+- `version`: the version running, as people read it. `code`, when it has one: a number from 1 that only grows from
+  one release to the next (a build that isn't a release's leaves it out). `latest` and `latestCode`: the newest release it has heard of, once it has. `behind`: that
   release is newer than this one.
 - `download`, while it's getting or holds an update it hasn't switched to: `state` is `waiting` (to start, or to try
   again after a failure of the network, at `retryAt` when it knows), `downloading` (with `done` and `total`, in
   bytes, when it knows them) or `ready` (got and checked, waiting to be switched to). Absent otherwise. An unknown
-  `state` reads as `waiting` (§1).
+  `state` reads as `waiting` (§1). `done` can go back (a download that has to start again).
 - `problem`: why its last update didn't happen, in words for whoever set Couchdog up ("Relayarr 1.5.0 didn't start
   well, so it went back to 1.4.0"; "1.5.0's download isn't what its release says"), until it's up to date or a newer
   release is out. Couchdog shows it as it says it.
@@ -470,9 +470,11 @@ waiting for a download, with `Update`:
 - **`202`: it's switching now.** An update it got and checked is ready, and still its newest release, and it restarts
   into it at once. It's expected back within 10 minutes, newer, or on the version before if the new one didn't start
   well (then with a `problem`).
-- **`409`: it isn't switching.** With `download` (and `behind`): it's getting the update, and this call started it if
-  nothing had; ask again later. Without: nothing to do (up to date, `blocked`, or a `problem` that stands until a
-  newer release).
+- **`409`: it isn't switching.** With `download` (and `behind`): it's getting the update, and this call started it,
+  or started it again, if it had stopped; ask again later. Also with `download` when it can't read its releases just
+  now (`waiting`, with `retryAt`): it can't tell whether what it holds is still the newest. Without: nothing to do
+  (up to date, `blocked`, or a `problem` that stands until a newer release).
+- Any other answer, a `2xx` other than `202` included, isn't switching.
 
 The rules a connector keeps:
 
@@ -488,7 +490,9 @@ The rules a connector keeps:
   again: its `problem` stands until a newer release is out. How it goes back is the connector's own;
   `launcher/README.md` in this repository describes one way, with a launcher any connector can copy.
 
-What Couchdog does (so a connector knows what to expect): it asks at night, when nothing is playing, unless its owner
-taps Update now; it restarts one program at a time, waiting for a connector that answered `202` until it's back or 30
-minutes; a `409` with `download` doesn't count as a try, and it asks again a few minutes later; and it tells its owner
-when a `download` hasn't moved in an hour, or a `problem` stands.
+What Couchdog does (so a connector knows what to expect): it asks at night, when nothing is playing, or when its owner
+taps Update now (then as soon as the update is ready and nothing is playing); it restarts one program at a time,
+waiting for a connector that answered `202`, or that it asked and didn't hear from, until it's back or 30 minutes,
+and reads its handshake again once it is; a `409` with `download` doesn't count as a try, and while it still wants
+the update it asks again every few minutes; and it tells its owner when a `download` hasn't got further in an hour,
+or a `problem` stands.

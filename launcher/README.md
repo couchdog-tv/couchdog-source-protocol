@@ -127,7 +127,10 @@ of it that reaps (`tini --`, or `docker run --init`). Its own file must keep LF 
 **Switching**, when Couchdog asks and a ready update is there:
 
 1. Read the list afresh. Switch only if the ready bundle is still the list's newest (its `code` and `sha256`), newer
-   than this version, and for a runtime this one has; else drop it and answer `409`, getting the newer one.
+   than this version, and for a runtime this one has; else drop it and answer `409`, getting the newer one. A list
+   that can't be read now is a `409` with `download` (`waiting`, and when it reads again), never "nothing to do". A
+   download that had stopped is started again by the `POST`. While paired, check again just before staging that the
+   program is still paired, or isn't: an unpaired program's own nightly switch must not land after a pairing.
 2. Note which release it's switching to (its code and version, in a file of its own), rename it to `staged/` in one
    step (one staged before and never taken in is replaced), answer `202`, and stop.
 3. **Coming back**, read `outcome`: a `rolled-back` or `refused` for that release is the `problem` to tell, until a
