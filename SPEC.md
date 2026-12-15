@@ -69,6 +69,8 @@ a connector is recognised on the network. It says nothing secret. Answer: `hands
   state `needs_setup` (§8); and where connectors listen and how they're found (§5).
 - **Revision 3** adds a playable's `credit` and `licence` (§6.7), so a title's page can show them without a Play, and
   `playable_changed` when they change.
+- **Revision 4** adds a connector's own updates (§9): the handshake's `update`, and `GET` and `POST
+  /couchdog/v1/update`.
 - **Older Couchdogs**: a Couchdog names in its pairing request only the sources it will use, and the connector answers
   only those (§5). A revision-1 Couchdog never names a stream source (a `gives` it doesn't know isn't used, §1), so it
   never sees `"roots": []`.
@@ -270,7 +272,7 @@ kept under the key.
 ### 6.5 Timeouts
 
 Couchdog waits 5 s for `health`, 30 s for other reads and 2 minutes for actions. An action that runs on (a search)
-answers once it has started.
+answers once it has started. `POST /couchdog/v1/update` (§9) is answered within 30 s: it never waits for a download.
 
 ### 6.6 Errors
 
@@ -429,3 +431,64 @@ read. `reachesCouchdog` is false when its events can't be delivered (Couchdog no
 or refusing its token). `eventsSent` is the last number it has written in each of its streams, by stream id, so
 Couchdog can tell when events are waiting. Couchdog adds "not answering" itself when a source doesn't answer within
 5 s.
+
+## 9. Updating a connector (revision 4)
+
+A connector says in its handshake what it does about its own updates, in `update`:
+
+- **absent**: it says nothing about them. Couchdog never asks; the connector is updated however its maker ships it.
+- **`reports`**: it answers `GET /couchdog/v1/update`, so Couchdog can show its version and say when it's behind, but it
+  can't be asked to update (installed in a way it can't change itself, say).
+- **`updates_itself`**: it answers `GET` and `POST /couchdog/v1/update`, and Couchdog decides when it updates.
+
+Both calls are the connector's as a whole, not a source's, and take any of its pairings' tokens (`unauthorized`
+without one).
+
+**`GET /couchdog/v1/update`** → `Update`:
+
+```json
+{ "version": "1.4.0", "code": 14, "latest": "1.5.0", "latestCode": 15, "behind": true,
+  "download": { "state": "downloading", "done": 12000000, "total": 34000000 } }
+```
+
+- `version`: the version running, as people read it. `code`, when it has one: a number that only grows from one
+  release to the next. `latest` and `latestCode`: the newest release it has heard of, once it has. `behind`: that
+  release is newer than this one.
+- `download`, while it's getting or holds an update it hasn't switched to: `state` is `waiting` (to start, or to try
+  again after a failure of the network, at `retryAt` when it knows), `downloading` (with `done` and `total`, in
+  bytes, when it knows them) or `ready` (got and checked, waiting to be switched to). Absent otherwise. An unknown
+  `state` reads as `waiting` (§1).
+- `problem`: why its last update didn't happen, in words for whoever set Couchdog up ("Relayarr 1.5.0 didn't start
+  well, so it went back to 1.4.0"; "1.5.0's download isn't what its release says"), until it's up to date or a newer
+  release is out. Couchdog shows it as it says it.
+- `blocked`: the newest release needs something Couchdog can't ask for (a newer image, a newer system), and what to do
+  instead, in words. A blocked connector isn't asked to update.
+
+**`POST /couchdog/v1/update`** (body `{}`) asks it to update. It answers within the read timeout (§6.5), never
+waiting for a download, with `Update`:
+
+- **`202`: it's switching now.** An update it got and checked is ready, and still its newest release, and it restarts
+  into it at once. It's expected back within 10 minutes, newer, or on the version before if the new one didn't start
+  well (then with a `problem`).
+- **`409`: it isn't switching.** With `download` (and `behind`): it's getting the update, and this call started it if
+  nothing had; ask again later. Without: nothing to do (up to date, `blocked`, or a `problem` that stands until a
+  newer release).
+
+The rules a connector keeps:
+
+- **Paired, it restarts for an update only after answering `202`**, and only into the update it said was ready.
+  Nothing else it reports means it's restarting. (Unpaired, when it updates is its own business.)
+- **Getting an update restarts nothing**, so it can take as long as it takes. It starts when Couchdog first asks, or
+  earlier where its own settings say so. A failure of the network is tried again, waiting at most an hour between
+  tries. A download that's complete but isn't what its release says (size, digest, signature) isn't fetched again
+  until the release changes: it's a `problem`.
+- **Before answering `202`** it checks that what it holds is still its newest release, and that it can run here; if
+  not, it drops it and answers `409`, getting the newer one.
+- **A new version that doesn't start well is gone back from**, by the connector itself, and that release isn't tried
+  again: its `problem` stands until a newer release is out. How it goes back is the connector's own;
+  `launcher/README.md` in this repository describes one way, with a launcher any connector can copy.
+
+What Couchdog does (so a connector knows what to expect): it asks at night, when nothing is playing, unless its owner
+taps Update now; it restarts one program at a time, waiting for a connector that answered `202` until it's back or 30
+minutes; a `409` with `download` doesn't count as a try, and it asks again a few minutes later; and it tells its owner
+when a `download` hasn't moved in an hour, or a `problem` stands.

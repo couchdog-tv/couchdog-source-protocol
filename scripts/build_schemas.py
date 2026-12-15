@@ -133,6 +133,8 @@ handshake = obj({
     "sources": arr(obj({"key": KEY, "kind": t("Kind"), "name": S1, "speed": t("Speed"), "gives": t("Gives"),
                         "pieces": arr(t("Piece"), uniqueItems=True), "setup": arr(t("SetupField"))},
                        ["key", "kind", "name", "speed", "gives"]), minItems=1),
+    # What it does about its own updates (revision 4, SPEC §9); absent, nothing.
+    "update": enum("reports", "updates_itself"),
 }, ["protocol", "revision", "instance", "name", "sources"])
 
 pairing = {
@@ -218,6 +220,18 @@ calls = {
         "credit": S1,
         "licence": URL,
     }, ["url", "form", "version"]),
+    # GET and POST /couchdog/v1/update (revision 4, SPEC §9).
+    "Update": obj({
+        "version": S1,
+        "code": N0,
+        "latest": S1,
+        "latestCode": N0,
+        "behind": B,
+        "download": obj({"state": enum("waiting", "downloading", "ready"), "done": N0, "total": N0, "retryAt": TIME},
+                        ["state"]),
+        "problem": S1,
+        "blocked": S1,
+    }, ["version"]),
 }
 
 KNOWN = ["imported", "stuck", "changed", "files_gone", "files_renamed", "files_replaced", "test", "playable_changed"]

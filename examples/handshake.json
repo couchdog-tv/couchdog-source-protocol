@@ -43,5 +43,6 @@
    "setup": []
   }
  ],
- "revision": 1
+ "revision": 4,
+ "update": "updates_itself"
 }

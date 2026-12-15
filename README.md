@@ -13,6 +13,8 @@ This repository holds:
   checks that every example is valid and every invalid one is refused, formats included (CI runs it on every pull
   request: `pip install "jsonschema[format-nongpl]>=4.18"`, then `python3 scripts/check.py`).
 - `kit/`: the **conformance kit**, which checks a connector against the spec as Couchdog meets it (below).
+- `launcher/`: a launcher a connector can copy to update itself as `SPEC.md` §9 asks, going back from a version that
+  doesn't start well, and how to use it (`launcher/README.md`).
 
 It's MIT licensed, so a source can be under any licence, closed ones included.
 
