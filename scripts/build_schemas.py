@@ -135,7 +135,17 @@ handshake = obj({
                        ["key", "kind", "name", "speed", "gives"]), minItems=1),
     # What it does about its own updates (revision 4, SPEC §9); absent, nothing.
     "update": enum("reports", "updates_itself"),
-}, ["protocol", "revision", "instance", "name", "sources"])
+    # Where its pairing code is shown (revision 5, SPEC §5): a path on the host Couchdog reached it at, never a whole
+    # URL. Printable ASCII with no space or backslash, and no "/" after the first: URL parsers read "//", "/\" and a
+    # tab dropped between them as naming a host. At another port or scheme than the address Couchdog called when given.
+    "pairing": obj({"page": {"type": "string", "pattern": r"^/([!-.0-\[\]-~][!-\[\]-~]*)?$"},
+                    "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+                    "tls": B, "said": S1}, ["page", "said"]),
+}, ["protocol", "revision", "instance", "name", "sources"]) | {
+    # Required from revision 5 on (SPEC §2).
+    "if": {"properties": {"revision": {"minimum": 5}}, "required": ["revision"]},
+    "then": {"required": ["pairing"]},
+}
 
 pairing = {
     "Request": obj({

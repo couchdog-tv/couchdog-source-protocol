@@ -3,6 +3,7 @@ package app.couchdog.conformance
 import app.couchdog.conformance.fake.Breakage
 import app.couchdog.conformance.fake.CANNOT_RUN
 import app.couchdog.conformance.fake.FakeSource
+import app.couchdog.conformance.fake.checkedAddress
 import org.junit.jupiter.api.Timeout
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.EnumSource
@@ -36,11 +37,13 @@ class KitTest {
         behind: Boolean = true,
         downloadStartsAgain: Boolean = false,
         cannotReadReleases: Boolean = false,
+        pageSignIn: String? = null,
+        pageOwnPort: Boolean = false,
     ) = FakeSource(
         breakages, slow = 3.seconds, streams = streams, library = library, revision = revision,
         retry = 50.milliseconds, pruned = pruned, eventsAge = eventsAge, playHeaders = playHeaders, showsPlayable = showsPlayable,
         needsSetup = needsSetup, update = update, behind = behind, updateTakes = 300.milliseconds, restartTakes = 200.milliseconds,
-        downloadStartsAgain = downloadStartsAgain, cannotReadReleases = cannotReadReleases,
+        downloadStartsAgain = downloadStartsAgain, cannotReadReleases = cannotReadReleases, pageSignIn = pageSignIn, pageOwnPort = pageOwnPort,
     )
 
     /** A run that may ask the connector to update itself (§9). */
@@ -81,6 +84,11 @@ class KitTest {
         }
     }
 
+    private val PAIRING_BREAKAGES = setOf(
+        Breakage.HANDSHAKE_NO_PAIRING, Breakage.PAIRING_REVISION_4, Breakage.PAGE_NOT_THERE, Breakage.PAGE_WITHOUT_CODE,
+        Breakage.PAGE_FORBIDDEN, Breakage.PAGE_CODE_IN_SCRIPT, Breakage.EVENTS_TO_ANY_HOST,
+    )
+
     private fun Report.outcome(id: String) = results.filter { it.id == id || it.id.endsWith(".$id") }.map { it.outcome }
 
     @Test
@@ -89,7 +97,7 @@ class KitTest {
         val failed = report.results.filter { it.outcome == Outcome.FAIL }
         assertTrue(failed.isEmpty(), "failed: ${failed.joinToString { "${it.id} ${it.problems}" }}")
         // Everything ran: both sources' reads, the pieces each lists and doesn't, tokens and unpairing.
-        for (id in listOf("handshake.answers", "pairing.pairs", "pairing.answer-lost", "pairing.code-used-once", "shows.titles.pages",
+        for (id in listOf("handshake.answers", "pairing.page", "pairing.events-host", "pairing.pairs", "pairing.answer-lost", "pairing.code-used-once", "shows.titles.pages",
             "shows.episodes.show", "films.disk", "shows.downloads.status", "films.qualities", "films.lookup", "shows.lookup-tvdb",
             "shows.unsupported", "films.unsupported", "shows.paths", "auth.other-source", "pairing.unpair", "shows.events.unreached",
             "shows.events.resent", "shows.events.after-taken", "shows.events.caught-up", "shows.events.readable", "films.events.test",
@@ -263,6 +271,60 @@ class KitTest {
     }
 
     @Test
+    fun `a revision-4 connector, with no pairing page to say, isn't held to revision 5's`() {
+        val report = run(fake(revision = 4))
+        assertEquals(0, report.failed, report.results.filter { it.outcome == Outcome.FAIL }.toString())
+        assertEquals(listOf(Outcome.SKIP), report.outcome("pairing.page"))
+        assertEquals(listOf(Outcome.SKIP), report.outcome("pairing.events-host"))
+    }
+
+    @Test
+    fun `a pairing page behind the connector's own sign-in, by a redirect or a 401, is one the kit can't see into, and that's no failure`() {
+        for (signIn in listOf("redirect", "401")) {
+            val report = run(fake(pageSignIn = signIn))
+            assertEquals(0, report.failed, "$signIn: " + report.results.filter { it.outcome == Outcome.FAIL }.toString())
+            assertEquals(listOf(Outcome.SKIP), report.outcome("pairing.page"), signIn)
+        }
+    }
+
+    @Test
+    fun `a pairing page on a port of its own, plain HTTP beside the connector's HTTPS, shows the code`() {
+        val report = run(fake(pageOwnPort = true), https = true)
+        assertEquals(0, report.failed, report.results.filter { it.outcome == Outcome.FAIL }.toString())
+        assertEquals(listOf(Outcome.PASS), report.outcome("pairing.page"))
+    }
+
+    @Test
+    fun `a pairing's Couchdog is where it came from, by its address or a name, and from this machine any of its own`() {
+        val checked = ::checkedAddress
+        assertEquals("127.0.0.1", checked("127.0.0.1", "127.0.0.1")?.hostAddress)
+        assertTrue(checked("localhost", "127.0.0.1")?.isLoopbackAddress == true)
+        assertTrue(checked("::1", "127.0.0.1")?.isLoopbackAddress == true)
+        // Java reads an IPv4-mapped IPv6 address as its IPv4 address.
+        assertEquals("127.0.0.1", checked("127.0.0.1", "::ffff:127.0.0.1")?.hostAddress)
+        assertEquals(null, checked("192.0.2.1", "127.0.0.1"))
+        assertEquals(null, checked("192.0.2.1", "192.0.2.2"))
+        assertEquals(null, checked("127.0.0.1", "192.0.2.2"))
+    }
+
+    @Test
+    fun `a page shows its code as text, through tags and spaces, and not in a script or inside a longer number`() {
+        for (html in listOf("<b>482913</b>", "482 913", "<span>482</span> <span>913</span>", "<b>4</b><b>8</b><b>2</b><b>9</b><b>1</b><b>3</b>",
+            "482&nbsp;913", "482&#xA0;913", "482 913", "482&thinsp;913"))
+            assertTrue(showsCode(html, "482913"), html)
+        for (html in listOf("<script>show('482913')</script>", "<style>/* 482913 */</style>", "1482913", "4829130", "482-913", "the log has it"))
+            assertFalse(showsCode(html, "482913"), html)
+    }
+
+    @Test
+    fun `the household's networks are private, and the internet isn't`() {
+        for (a in listOf("127.0.0.1", "::1", "10.1.2.3", "172.16.0.9", "192.168.1.20", "169.254.3.4", "100.64.0.1", "100.127.255.254", "fd7a:115c:a1e0::1", "fe80::1"))
+            assertTrue(isPrivate(java.net.InetAddress.getByName(a)), a)
+        for (a in listOf("8.8.8.8", "100.63.255.255", "100.128.0.1", "172.32.0.1", "2001:4860:4860::8888"))
+            assertFalse(isPrivate(java.net.InetAddress.getByName(a)), a)
+    }
+
+    @Test
     fun `a source that needs setting up says so in its health, and that's no failure`() {
         val report = run(fake(needsSetup = true))
         assertEquals(0, report.failed, report.results.filter { it.outcome == Outcome.FAIL }.toString())
@@ -361,6 +423,10 @@ class KitTest {
             return
         }
         val outcomes = report.outcome(breakage.fails)
+        if (breakage in PAIRING_BREAKAGES) {
+            // Revision 5's pairing checks: each breakage fails its own check, and nothing after it.
+            assertEquals(listOf(breakage.fails), report.results.filter { it.outcome == Outcome.FAIL }.map { it.id }, breakage.flag)
+        }
         if (breakage == Breakage.PRUNES_YOUNG) {
             // The stand-in still recovers, as Couchdog would: keeping too little is the one thing wrong.
             assertEquals(listOf("shows.events.kept"), report.results.filter { it.outcome == Outcome.FAIL }.map { it.id })

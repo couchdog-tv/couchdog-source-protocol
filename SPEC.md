@@ -52,6 +52,8 @@ a connector is recognised on the network. It says nothing secret. Answer: `hands
 - `pieces` are what the source can do beyond the core (§6.2). Couchdog uses a piece only when it's listed.
 - `setup` lists what the source needs from the household, each `{key, label, secret, optional}`. A secret is never
   shown again once entered.
+- `pairing` (revision 5, required from it on) says where the pairing code is: the connector's pairing page, and a
+  sentence on how to get it (§5).
 
 ## 3. Versions and revisions
 
@@ -59,9 +61,10 @@ a connector is recognised on the network. It says nothing secret. Answer: `hands
   `/couchdog/v<n>/`. A new major is for a change that breaks a reader: a field changing meaning, or something required
   going. **Both sides keep speaking the previous major for six months** after the next is published.
 - Within a major, the spec has **revisions** (1, 2, …), each published with its schemas (tagged `v1.r<n>`). A revision
-  only adds: an optional field, a piece, an enum value, an event type, a catalogue in `ids` (§4). `revision` in the
+  adds: an optional field, a piece, an enum value, an event type, a catalogue in `ids` (§4). `revision` in the
   handshake says which one the connector was written to; a reader written to an older one still reads it (§1).
-  Couchdog sends a connector only what its revision defines.
+  Couchdog sends a connector only what its revision defines. A revision can also ask more of a connector written to
+  it, as revision 5 does, but never of a Couchdog: what any Couchdog sent before is still taken.
 - **Revision 2** adds sources that give a stream Couchdog's own player plays (§6.7): `gives: stream`, a film's or
   episode's `playable`, the play calls, the `reads_ahead` piece, the `playable_changed` event and the errors
   `play_limit` and `not_in_region`; `follow` with absent or empty `seasons` following a show with nothing wanted
@@ -71,6 +74,10 @@ a connector is recognised on the network. It says nothing secret. Answer: `hands
   `playable_changed` when they change.
 - **Revision 4** adds a connector's own updates (§9): the handshake's `update`, and `GET` and `POST
   /couchdog/v1/update`.
+- **Revision 5** adds the pairing page (§5): the handshake's `pairing`, required from this revision on, a page that
+  shows the code to the household, and events going back only to the address a pairing came from. That rule applies
+  to new pairings: one made before keeps its address. A Couchdog of any revision meets it, and names the address its
+  request comes from, or one the connector's settings allow (§5).
 - **Older Couchdogs**: a Couchdog names in its pairing request only the sources it will use, and the connector answers
   only those (§5). A revision-1 Couchdog never names a stream source (a `gives` it doesn't know isn't used, §1), so it
   never sees `"roots": []`.
@@ -107,7 +114,33 @@ another machine only when it advertises `tls=1`, where the certificate's check g
 offered only on the same machine or its containers' network. The TXT `name` is unverified, and shown as such until
 the connector is paired. The conformance kit checks none of this: it's given the address.
 
-1. **The connector shows a code**: 6 digits, valid for 10 minutes, used once, in its log and on its own page. Where
+**Its pairing page** (revision 5). The handshake says where the code is shown, in `pairing`:
+
+```json
+"pairing": { "page": "/pair", "port": 8789, "tls": false,
+             "said": "Sign in to Example connector's page; the code is under Pair." }
+```
+
+- `page` is the page's path: `/` and then printable ASCII, with no `/` next, no `\` and no space. It's on the host
+  Couchdog reached the connector at, so a connector never needs to know its own name: a client puts the scheme, that
+  host, the port and the path together, and never resolves the path against an address. `port` and `tls` (whether
+  it's HTTPS) are where the page is when that isn't the address Couchdog called; each is that address's own when
+  absent. Where it can, a connector serves the page on the address Couchdog calls, and leaves both out: in a container
+  it can't know the port it's published on.
+- That host is Couchdog's view of the connector. Where another device can't reach it (a loopback address, a
+  container's name), a client shows `said` with no link.
+- `said` is one plain sentence for whoever is pairing, on how to get the code ("Open Example connector's page and
+  enter the code it shows."). Couchdog shows it as it says it.
+- **The page shows the code to the household**: to anyone who reaches it from the same machine, a private network
+  (RFC 1918, link-local, IPv6 unique local) or over the household's tailnet, or only behind the connector's own
+  sign-in when what the page holds needs one. It's never shown only on the connector's own machine. It shows the code
+  that's good now, and says it changes every 10 minutes; over HTTPS, the certificate's check too (step 1). It works in
+  a phone's browser.
+- **So it can be checked**: the code is in the page as text (tags and spaces may stand between its digits), not only
+  drawn by a script. A page behind a sign-in asks for it by redirecting to the sign-in or answering `401`, never with a
+  `200` that shows something else, or a `403`, which reads as the page refusing.
+
+1. **The connector shows a code**: 6 digits, valid for 10 minutes, used once, in its log and on its pairing page. Where
    it's reached over HTTPS it also shows its certificate's **check**: the first 8 characters of the SHA-256 of its
    certificate (DER-encoded), in base32 (RFC 4648's alphabet, upper case, no padding). Its SHA-256 starting
    `e3b0c44298…`, the check is `4OYMIQUY`.
@@ -128,6 +161,25 @@ Rules:
   10 minutes (an answer that was lost) gets the same answer again. A request refused for anything but its code
   (`bad_request`, `unknown_source`, `cannot_adopt`, `path_mismatch`) neither uses the code nor counts against it, so
   it can be corrected and sent again.
+- **Events go back only to the Couchdog that paired** (revision 5). Checked before the code, so a refusal neither uses
+  it nor counts against it (`bad_request`, which says what was named, where the request came from, and the setting
+  below):
+  - `couchdog.address`'s host must be the address the request came from, or a name that resolves to it. A request
+    from this machine (over loopback, or from one of its own addresses) may name any of this machine's own addresses.
+    An IPv4-mapped IPv6 address (`::ffff:192.168.1.5`) is its IPv4 address.
+  - **Events go to the address that was checked**, never to the name looked up again: a name can resolve to other
+    addresses later, or to several at once. (A certificate is matched by its SHA-256 alone, so no name is needed.)
+  - **Behind a proxy or port forwarding that every request comes through** (a reverse proxy on its machine, a rootless
+    container's port forwarding, which shows every request as from its gateway), the address a request came from
+    says nothing of who sent it. The connector takes the sender's address from the proxy only where it trusts the
+    proxy to say so, and otherwise allows only the addresses its setting names (below).
+  - **A setting of its own**: every connector lets whoever runs it name other Couchdog addresses that may be paired
+    with, each a scheme, host and port, for address translation (a container's published port, a rootless
+    container's gateway) and for a pairing made from elsewhere. Only an address named whole is allowed, never a host
+    on any port.
+  - This is what makes showing the code on the home network safe: a pretend Couchdog that pairs can't send the
+    connector's events anywhere but to itself, and gets only what the connector would serve any Couchdog it's paired
+    with.
 - **Pairing again**: a pairing from a Couchdog `instance` the connector is already paired with replaces the old one:
   old tokens and streams end. New streams start (§7).
 - **Sources**: the request names at least one of the connector's sources, the ones Couchdog will use; it can leave
@@ -155,8 +207,8 @@ Rules:
 - **Unpairing**: Couchdog calls `DELETE /couchdog/pair` with the pairing's token, and the connector forgets the
   tokens and streams, answering `204`; that token is `unauthorized` from then on. Unpaired on the connector's side (its
   own page), it does the same; Couchdog learns it from a `401` and says so in the source's health.
-- Pairing errors (`Error`, §6.6): `wrong_code` (401), `code_expired` (410), `too_many` (429), `unknown_source` (400),
-  `cannot_adopt` (409), `path_mismatch` (409).
+- Pairing errors (`Error`, §6.6): `bad_request` (400), `wrong_code` (401), `code_expired` (410), `too_many` (429),
+  `unknown_source` (400), `cannot_adopt` (409), `path_mismatch` (409).
 
 ## 6. Calls from Couchdog to a source
 

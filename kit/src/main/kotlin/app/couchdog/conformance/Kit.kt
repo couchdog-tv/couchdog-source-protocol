@@ -167,6 +167,11 @@ class Kit(private val options: Options, private val report: Report) {
                 expect(majors.second >= 4) { "it's written to revision ${majors.second}, and update comes in revision 4: a sender sends only what its revision defines (§1, §3)" }
             }
         }
+        handshake.obj("pairing")?.let {
+            report.check("handshake.pairing", "§3, §5", "It says where its pairing page is, and it's written to revision 5 or later") {
+                expect(majors.second >= 5) { "it's written to revision ${majors.second}, and pairing comes in revision 5: a sender sends only what its revision defines (§1, §3)" }
+            }
+        }
         report.check("handshake.stable", "§2", "Asked again, it's the same instance with the same sources") {
             val again = validObject(wire.call("GET", "/couchdog/source", timeouts.read), "handshake.json")
             expect(again.string("instance") == handshake.string("instance")) { "instance ${handshake.string("instance")}, then ${again.string("instance")}" }
@@ -197,11 +202,11 @@ class Kit(private val options: Options, private val report: Report) {
         val ours = UUID.randomUUID().toString()
         val code = options.code
         val couchdog = couchdog!!
-        fun request(code: String, keys: List<String>, roots: List<String> = options.roots, instance: String = ours) = buildJsonObject {
+        fun request(code: String, keys: List<String>, roots: List<String> = options.roots, instance: String = ours, at: String = couchdog.address) = buildJsonObject {
             put("code", code)
             putJsonObject("couchdog") {
                 put("instance", instance)
-                put("address", couchdog.address)
+                put("address", at)
                 couchdog.certificate?.let { put("certificate", it) }
             }
             put("eventsToken", eventsToken)
@@ -227,7 +232,24 @@ class Kit(private val options: Options, private val report: Report) {
             return answer
         }
 
+        // First, while the code it's given is still the one it shows: pairing makes a new one.
+        pairingPage(handshake.obj("pairing"), code)
         val gives = sources.associate { it.string("key")!! to it.string("gives") }
+        var pairedElsewhere = false
+        report.check("pairing.events-host", "§5", "A Couchdog address on another host than the request came from is refused, without using the code up") {
+            if (revision < 5) skip("it's written to revision $revision, and events going back only to the address a pairing came from is revision 5's")
+            // 192.0.2.1 is documentation's address (RFC 5737): never this machine's, nor any Couchdog's.
+            val own = URI(couchdog.address)
+            val elsewhere = URI(own.scheme, null, "192.0.2.1", own.port, own.path, null, null).toString()
+            val answer = post(request(code, keys, at = elsewhere))
+            if (answer.ok) {
+                pairedElsewhere = true
+                fail("$answer: it paired with a Couchdog on 192.0.2.1, another host than the request came from, and used the code up. From revision 5 that's bad_request, and leaves the code unused (§5)")
+            }
+            refused(answer, "bad_request")
+        }
+        // Its code is used up, and its events are going to 192.0.2.1: nothing after can be judged (the pairing is undone).
+        if (pairedElsewhere) throw Stop("it paired with a Couchdog on another host; run the kit again with the code it shows now")
         val wrong = ((code.toIntOrNull() ?: 0) + 1).mod(1_000_000).toString().padStart(6, '0')
         report.check("pairing.wrong-code", "§5", "A wrong code is refused") {
             refused(post(request(wrong, keys)), "wrong_code")
@@ -244,6 +266,9 @@ class Kit(private val options: Options, private val report: Report) {
             val answer = post(asked)
             if (answer.status == 401 || answer.status == 410) {
                 fail("$answer: the code was refused. Is it the one the connector shows now, and was it used up by a refusal above? (§5: a refusal for anything but the code doesn't use it)")
+            }
+            if (answer.status == 400 && revision >= 5) {
+                fail("$answer: from revision 5, a connector takes only a Couchdog address that's where the request came from, or one its settings allow (§5). Does ${couchdog.address} name this machine as the connector sees it? (--couchdog-address names another)")
             }
             val json = validObject(answer, "pairing.json#/\$defs/Answer")
             val answered = json.objects("sources")
@@ -290,6 +315,60 @@ class Kit(private val options: Options, private val report: Report) {
             val key = s.string("key")!!
             val described = bySource.getValue(key)
             Paired(key, described.string("kind")!!, described.string("gives")!!, described.strings("pieces").toSet(), sourceIdOf(key), s.string("stream")!!, s.strings("roots"))
+        }
+    }
+
+    /**
+     * Its pairing page (§5, revision 5): where the handshake's [pairing] says, on the host the kit reached it at, it
+     * shows [code] to the household. Checked only from a private address, as the household would reach it; a page
+     * behind its sign-in is one the kit can't see into. Called at this machine's loopback, the page is read again as
+     * another machine on the network would read it, since a page shown only to its own machine passes over loopback.
+     */
+    private fun pairingPage(pairing: JsonObject?, code: String) {
+        report.check("pairing.page", "§5", "Its pairing page shows the code to the household") {
+            if (revision < 5 || pairing == null) skip("it's written to revision $revision, before the pairing page (revision 5)")
+            val own = URI(address)
+            val https = pairing.boolean("tls") ?: own.scheme.equals("https", ignoreCase = true)
+            val port = pairing.int("port") ?: own.port.takeIf { it != -1 } ?: if (own.scheme.equals("https", ignoreCase = true)) 443 else 80
+            fun at(host: String) = URI("${if (https) "https" else "http"}://$host:$port${pairing.string("page")}")
+            val host = own.host.removeSurrounding("[", "]")
+            val from = InetAddress.getByName(localAddressToward(host))
+            if (!isPrivate(from)) skip("the kit reaches it from ${from.hostAddress}, not a private network or a tailnet, so it isn't where the household would open ${at(own.host)}")
+
+            fun shows(start: URI) {
+                var page = start
+                var fetched = wire.page(page, timeouts.read)
+                // A redirect that keeps the page (a slash added, http to https) is followed; any other is to its sign-in.
+                for (hop in 1..MAX_PAGE_HOPS) {
+                    val next = fetched.location?.takeIf { fetched.status in 300..399 }?.let(page::resolve) ?: break
+                    if (!next.host.equals(page.host, ignoreCase = true) || next.path.trimEnd('/') != page.path.trimEnd('/')) break
+                    page = next
+                    fetched = wire.page(page, timeouts.read)
+                }
+                when {
+                    fetched.status in 300..399 || fetched.status == 401 -> skip("$page asks for its sign-in ($fetched): the kit can't sign in to see the code")
+                    fetched.status == 403 -> fail("$fetched: a page behind a sign-in asks for it by a redirect or 401; a 403 refuses the household the code (§5)")
+                    fetched.status != 200 -> fail("$fetched: its pairing page is where the handshake says (§5)")
+                }
+                expect(showsCode(fetched.bytes.toString(Charsets.UTF_8), code)) {
+                    "$page doesn't show the code $code as text, and it's the one the connector shows now: shown only by a script, or only to its own machine? (§5)"
+                }
+            }
+            shows(at(own.host))
+            if (InetAddress.getByName(host).isLoopbackAddress) {
+                // The route toward documentation's address leaves by this machine's network interface.
+                val lan = InetAddress.getByName(localAddressToward("192.0.2.1"))
+                if (lan.isLoopbackAddress || !isPrivate(lan)) {
+                    report.note("Its page was read over loopback only: run the kit from another machine to see it as the household does")
+                } else {
+                    val other = at(if (lan is java.net.Inet6Address) "[${lan.hostAddress}]" else lan.hostAddress)
+                    try {
+                        shows(other)
+                    } catch (e: Unanswered) {
+                        report.note("$other doesn't answer, so it listens on this machine alone, and its page was read over loopback only")
+                    }
+                }
+            }
         }
     }
 
@@ -349,7 +428,10 @@ class Kit(private val options: Options, private val report: Report) {
 
     companion object {
         /** The revision of the spec this kit checks (§3). */
-        const val REVISION = 4
+        const val REVISION = 5
+
+        /** How many redirects that keep its pairing page the kit follows (a slash added, http to https). */
+        private const val MAX_PAGE_HOPS = 3
 
         fun sourceIdOf(key: String) = "kit-$key"
 
@@ -378,6 +460,8 @@ class Kit(private val options: Options, private val report: Report) {
             "the play calls of a source that doesn't give a stream (Couchdog never sends them) (§6.7)",
             "a pairing naming only some of its sources, answered for those alone (the kit names them all, and checks it's answered for exactly those) (§5)",
             "adopting a stream source's id from the same Couchdog instance (§5)",
+            "a pairing page from another machine than the kit's (it reads it from this machine's own addresses); what it shows once signed in; that it says the code changes every 10 minutes and, over HTTPS, shows the certificate's check (§5)",
+            "events sent to the address checked at pairing, never the name looked up again; a connector behind its own proxy judging where a pairing came from; the addresses its settings allow (§5)",
             "a connector's update: tries again after a network failure at most an hour apart, a download that isn't what its release says as a problem, the update it switches to being the one it said was ready and still its newest, a new version that doesn't start well gone back from and not tried again, and a blocked connector never asked (§9); POST /couchdog/v1/update only with --may-update",
         )
     }
@@ -385,6 +469,33 @@ class Kit(private val options: Options, private val report: Report) {
 
 /** The kit can't judge this connector (it's newer than the kit), or made a mistake of its own: the run exits 2. */
 class CannotRun(message: String) : Stop(message)
+/**
+ * Whether a pairing page's [html] shows [code] as text (§5): tags and spaces may stand between its digits, and what a
+ * script or style holds doesn't count; no part of a longer number.
+ */
+internal fun showsCode(html: String, code: String): Boolean {
+    val text = html
+        .replace(Regex("(?is)<(script|style)\\b.*?</\\1\\s*>"), " ")
+        .replace(Regex("<[^>]*>"), "")
+        .replace(Regex("&(?:nbsp|#160|#x[aA]0|#8239|#x202[fF]|#8201|#x2009|thinsp);"), " ")
+    val spaced = code.toList().joinToString("[\\s\\p{Z}]*") { Regex.escape("$it") }
+    return Regex("(?<!\\d)$spaced(?!\\d)").containsMatchIn(text)
+}
+
+/**
+ * Whether [address] is where the household reaches a connector from (§5): this machine, a private network (RFC 1918,
+ * link-local, IPv6 unique local) or a tailnet (100.64.0.0/10).
+ */
+internal fun isPrivate(address: InetAddress): Boolean {
+    if (address.isLoopbackAddress || address.isSiteLocalAddress || address.isLinkLocalAddress) return true
+    val b = address.address
+    return when (b.size) {
+        4 -> b[0].toInt() and 0xff == 100 && b[1].toInt() and 0xc0 == 64
+        16 -> b[0].toInt() and 0xfe == 0xfc
+        else -> false
+    }
+}
+
 /** This machine's address that [host] is reached from (no packet is sent: a datagram socket only picks its route). */
 internal fun localAddressToward(host: String): String = try {
     DatagramSocket().use { socket ->

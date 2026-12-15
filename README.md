@@ -23,7 +23,8 @@ The design and why it's shaped this way: `docs/sources.md`, section 5, in Couchd
 ## The conformance kit
 
 One command checks a running connector: it pairs with it as Couchdog does (the handshake, the code, the certificate
-over HTTPS), checks every core read of each source and the reads of every piece it lists (their shapes against
+over HTTPS, and from revision 5 its pairing page showing the code, read again from this machine's network address when
+the connector is called at loopback, and a Couchdog address on another host refused), checks every core read of each source and the reads of every piece it lists (their shapes against
 `schemas/`, paging, `ids`, paths, the error table, timeouts), its events, its actions, its own updates, its tokens,
 and unpairs. Each check names the section of `SPEC.md` it checks; the run ends with what passed and failed, and what
 the kit doesn't check yet.
@@ -76,7 +77,9 @@ java -jar kit/build/libs/couchdog-conformance.jar --address http://localhost:878
   failed.
 - **Where the connector reaches the kit**: by default this machine's address on the way to the connector, on any free
   port. A connector in a container on the same machine needs `--couchdog-address http://host.docker.internal:8797`
-  (the kit listens on that port; `--listen` for another). `--couchdog-https` serves it over HTTPS with a certificate
+  (the kit listens on that port; `--listen` for another). From revision 5 the connector takes only a Couchdog address
+  that's where the pairing came from (§5): where a container's address translation makes them differ, allow that
+  address (scheme, host and port) in the connector's own settings. `--couchdog-https` serves it over HTTPS with a certificate
   of its own, which the connector pins. A connector's own events, beside the test ones, are checked too:
   `--events-wait 5m` waits for them while something happens in it.
 - **In CI**: `--ci` never asks anything, `--json report.json` writes the results, and the exit code is 0 when every
