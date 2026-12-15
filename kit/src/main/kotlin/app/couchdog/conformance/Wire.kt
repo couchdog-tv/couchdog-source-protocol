@@ -43,6 +43,13 @@ class Answer(val method: String, val path: String, val status: Int, val contentT
     override fun toString() = "$method $path answered $status"
 }
 
+/** What fetching a stream's URL gave: its status, Content-Type and the start of its body. [url] is shown without its query. */
+class Fetched(val url: String, val status: Int, val contentType: String?, val bytes: ByteArray) {
+    val ok get() = status in 200..299
+
+    override fun toString() = "GET $url answered $status"
+}
+
 /**
  * Calls one connector at [base] (no trailing slash): plain, or over HTTPS trusting only the certificate whose SHA-256
  * is [pinned] (hex), whatever name it was made for, as Couchdog does (§5).
@@ -97,6 +104,43 @@ class Wire(val base: String, pinned: String?) {
             throw Unanswered("$method $shown: nothing answered (${e.message})")
         }
     }
+
+    /** Anywhere else a stream can be (a CDN, another host): trusted as any HTTPS client trusts, with no token of the kit's. */
+    private val elsewhere: OkHttpClient by lazy {
+        OkHttpClient.Builder().connectTimeout(0, TimeUnit.MILLISECONDS).readTimeout(0, TimeUnit.MILLISECONDS)
+            .writeTimeout(0, TimeUnit.MILLISECONDS).retryOnConnectionFailure(false).build()
+    }
+
+    /**
+     * GETs a stream's [url] (spec §6.7) with its [headers] and nothing of the kit's own, reading at most [maxBytes] of
+     * its body, within [timeout], else [Unanswered]. On the connector's own address (its scheme, host and port), its
+     * pinned certificate is the one trusted, as on every other call.
+     */
+    fun fetch(url: String, headers: Map<String, String>, timeout: Duration, maxBytes: Int): Fetched {
+        val shown = url.substringBefore('?')
+        val ours = runCatching {
+            val (a, b) = URI(url) to URI(base)
+            a.scheme.equals(b.scheme, ignoreCase = true) && a.host.equals(b.host, ignoreCase = true) && portOf(a) == portOf(b)
+        }.getOrDefault(false)
+        val request = try {
+            Request.Builder().url(url).apply { headers.forEach { (k, v) -> header(k, v) } }.get().build()
+        } catch (e: IllegalArgumentException) {
+            throw Unanswered("$shown isn't a URL that can be fetched (${e.message})")
+        }
+        val call = (if (ours) client else elsewhere).newCall(request)
+        call.timeout().timeout(timeout.inWholeMilliseconds, TimeUnit.MILLISECONDS)
+        return try {
+            call.execute().use { response ->
+                Fetched(shown, response.code, response.header("Content-Type"), response.body.byteStream().use { it.readNBytes(maxBytes) })
+            }
+        } catch (e: InterruptedIOException) {
+            throw Unanswered("GET $shown didn't answer within ${timeout.inWholeSeconds.coerceAtLeast(1)} s")
+        } catch (e: IOException) {
+            throw Unanswered("GET $shown: nothing answered (${e.message})")
+        }
+    }
+
+    private fun portOf(uri: URI) = if (uri.port != -1) uri.port else if (uri.scheme.equals("https", ignoreCase = true)) 443 else 80
 
     companion object {
         private val JSON = "application/json; charset=utf-8".toMediaType()

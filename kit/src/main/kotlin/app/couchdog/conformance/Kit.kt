@@ -46,8 +46,14 @@ data class Options(
     val timeouts: Timeouts = Timeouts(),
 )
 
-/** A source as paired: its key and kind from the handshake, the id the kit gave it, its stream and folders. */
-class Paired(val key: String, val kind: String, val pieces: Set<String>, val sourceId: String, val stream: String, val roots: List<String>)
+/** A source as paired: its key, kind and what it gives from the handshake, the id the kit gave it, its stream and folders. */
+class Paired(val key: String, val kind: String, val gives: String, val pieces: Set<String>, val sourceId: String, val stream: String, val roots: List<String>) {
+    /** It gives a stream Couchdog's player plays (§6.7), and brings nothing into the library. */
+    val givesStream get() = gives == STREAM
+}
+
+/** What a stream source gives (§6.7, revision 2). */
+const val STREAM = "stream"
 
 /**
  * The conformance kit's run against one connector, as Couchdog meets it: its certificate (over HTTPS), its handshake,
@@ -62,6 +68,9 @@ class Kit(private val options: Options, private val report: Report) {
     private val eventsToken = randomToken()
     private val standIn = StandIn(eventsToken)
     private var couchdog: StandIn.Started? = null
+
+    /** The `SourceId`s of the sources that give a stream, which have no imports to catch up (§6.1, §7). */
+    @Volatile private var streamSources = emptySet<String>()
 
     /** Every token a pairing answer gave, whatever its check concluded: each is unpaired at the end. */
     private val issued = linkedSetOf<String>()
@@ -131,6 +140,13 @@ class Kit(private val options: Options, private val report: Report) {
         if (1 !in majors.first) throw CannotRun("it speaks majors ${majors.first}, and this kit checks major 1: use a newer kit")
         if (majors.second > REVISION) throw CannotRun("it's written to revision ${majors.second}, and this kit knows revision $REVISION: use a newer kit")
         (majors.first - 1).takeIf { it.isNotEmpty() }?.let { report.note("It also lists majors $it, which this kit doesn't check: use a newer kit for those") }
+        val streams = handshake.objects("sources").filter { it.string("gives") == STREAM }
+        if (streams.isNotEmpty()) report.check("handshake.streams", "§3, §6.7", "Its stream sources are right_away, and it's written to revision 2 or later") {
+            for (s in streams) expect(s.string("speed") == "right_away") {
+                "${s.string("key")} gives a stream, and its speed is ${s.string("speed")}: a stream source's titles are ready as soon as they're listed, right_away (§6.7)"
+            }
+            expect(majors.second >= 2) { "it's written to revision ${majors.second}, and gives: stream comes in revision 2: a sender sends only what its revision defines (§1, §3)" }
+        }
         report.check("handshake.stable", "§2", "Asked again, it's the same instance with the same sources") {
             val again = validObject(wire.call("GET", "/couchdog/source", timeouts.read), "handshake.json")
             expect(again.string("instance") == handshake.string("instance")) { "instance ${handshake.string("instance")}, then ${again.string("instance")}" }
@@ -191,6 +207,7 @@ class Kit(private val options: Options, private val report: Report) {
             return answer
         }
 
+        val gives = sources.associate { it.string("key")!! to it.string("gives") }
         val wrong = ((code.toIntOrNull() ?: 0) + 1).mod(1_000_000).toString().padStart(6, '0')
         report.check("pairing.wrong-code", "§5", "A wrong code is refused") {
             refused(post(request(wrong, keys)), "wrong_code")
@@ -199,6 +216,7 @@ class Kit(private val options: Options, private val report: Report) {
             refused(post(request(code, keys + "couchdog-kit-nowhere")), "unknown_source")
         }
         report.check("pairing.path-mismatch", "§5", "Folders outside Couchdog's roots are refused, without using the code up") {
+            if (gives.values.all { it == STREAM }) skip("its sources all give streams, with no folders to be outside Couchdog's roots (§5)")
             refused(post(request(code, keys, roots = listOf("/couchdog-kit-nowhere"))), "path_mismatch")
         }
         val asked = request(code, keys)
@@ -214,6 +232,15 @@ class Kit(private val options: Options, private val report: Report) {
             }
             val streams = answered.map { it.string("stream") }
             expect(streams.size == streams.toSet().size) { "streams repeat: $streams" }
+            for (s in answered) {
+                // A stream source has no files, so no folders; every other source has at least one (§5).
+                val roots = s.strings("roots")
+                if (gives[s.string("key")] == STREAM) {
+                    expect(roots.isEmpty()) { "${s.string("key")} gives a stream and answered folders $roots: a stream source answers with no roots" }
+                } else {
+                    expect(roots.isNotEmpty()) { "${s.string("key")} answered no folders: only a stream source answers with no roots, every other at least one" }
+                }
+            }
             for (s in answered) for (root in s.strings("roots")) {
                 expect(insideRoots(root, options.roots)) {
                     "${s.string("key")}'s folder $root isn't inside Couchdog's roots ${options.roots} (or steps through . or ..): that's path_mismatch"
@@ -226,6 +253,7 @@ class Kit(private val options: Options, private val report: Report) {
         standIn.connectorToken = token
         val pairedAt = answer.string("pairedAt")?.let { runCatching { java.time.Instant.parse(it) }.getOrNull() }
         standIn.expect(answer.objects("sources").associate { sourceIdOf(it.string("key")!!) to it.string("stream")!! }, pairedAt)
+        streamSources = answer.objects("sources").filter { gives[it.string("key")] == STREAM }.map { sourceIdOf(it.string("key")!!) }.toSet()
         standIn.catchUp = ::catchUp
 
         report.check("pairing.answer-lost", "§5", "The same request again (an answer that was lost) gets the same answer") {
@@ -241,7 +269,7 @@ class Kit(private val options: Options, private val report: Report) {
         return answer.objects("sources").map { s ->
             val key = s.string("key")!!
             val described = bySource.getValue(key)
-            Paired(key, described.string("kind")!!, described.strings("pieces").toSet(), sourceIdOf(key), s.string("stream")!!, s.strings("roots"))
+            Paired(key, described.string("kind")!!, described.string("gives")!!, described.strings("pieces").toSet(), sourceIdOf(key), s.string("stream")!!, s.strings("roots"))
         }
     }
 
@@ -258,7 +286,9 @@ class Kit(private val options: Options, private val report: Report) {
             if (page.status == 410) {
                 val query = listOfNotNull("since" to since.toString(), until?.let { "until" to it.toString() })
                 val imports = wire.call("GET", root + "imports", timeouts.read, query, token)
-                return StandIn.CatchUp.Gone(if (imports.ok) null else "after events answered gone, imports since $since${until?.let { " until $it" } ?: ""} answered $imports")
+                // A stream source brings nothing into the library: its imports are unsupported, and there are none to catch up.
+                val none = sourceId in streamSources && imports.status == ERROR_STATUS.getValue("unsupported")
+                return StandIn.CatchUp.Gone(if (imports.ok || none) null else "after events answered gone, imports since $since${until?.let { " until $it" } ?: ""} answered $imports")
             }
             val json = page.json as? JsonObject ?: return StandIn.CatchUp.Failed("catching up after $after: $page")
             val got = json.objects("events")
@@ -299,7 +329,7 @@ class Kit(private val options: Options, private val report: Report) {
 
     companion object {
         /** The revision of the spec this kit checks (§3). */
-        const val REVISION = 1
+        const val REVISION = 2
 
         fun sourceIdOf(key: String) = "kit-$key"
 
@@ -315,6 +345,9 @@ class Kit(private val options: Options, private val report: Report) {
             "adopting an id (cannot_adopt), and pairing again from the same Couchdog replacing the old pairing (§5)",
             "a connector refusing a Couchdog certificate other than the one it pinned (§5)",
             "unknown_stream ending a stream, gone for events older than it keeps, and a new stream after pairing again (§7)",
+            "a stream source's refusals stream_limit and not_in_region, a stream's expires lasting 6 hours when it has none, its headers on what a playlist or manifest names, its subtitles, previews and tracks against the stream itself, and a version changing only when the stream does (§6.7)",
+            "reads_ahead: a piece with no calls of its own, accepted as listed (§6.7)",
+            "the stream calls of a source that doesn't give a stream (Couchdog never sends them) (§6.7)",
         )
     }
 }

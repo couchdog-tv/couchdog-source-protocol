@@ -76,7 +76,10 @@ internal class Actions(
             }
         }
         report.check("${source.key}.actions.not-found", "§6.4", "An action on something it doesn't have is not_found") {
-            for (call in CORE_ACTIONS + listed) each { refused(send(source, call), "not_found") }
+            // A stream source's get and stop are unsupported, checked with its streams (§6.1, §6.7).
+            val calls = if (source.givesStream) listed else CORE_ACTIONS + listed
+            if (calls.isEmpty()) skip("a stream source's get and stop are unsupported, and it lists no piece with actions")
+            for (call in calls) each { refused(send(source, call), "not_found") }
         }
     }
 
@@ -119,7 +122,9 @@ internal class Actions(
         report.check("${source.key}.idempotency.conflict", "§6.4", "The same key on another call, or with another body, is idempotency_conflict") {
             val key = newKey()
             if (!send(source, test, key).ok) fail("POST events/test didn't answer")
-            each { refused(send(source, Call("POST", "get", nothing()), key), "idempotency_conflict") }
+            // A stream source's get is unsupported (§6.1): the spec doesn't say whether that or the key's conflict comes first.
+            val alsoFine = if (source.givesStream) arrayOf("unsupported") else emptyArray()
+            each { refused(send(source, Call("POST", "get", nothing()), key), "idempotency_conflict", *alsoFine) }
             each { refused(send(source, Call("POST", "events/test", buildJsonObject { put("other", true) }), key), "idempotency_conflict") }
         }
         report.check("${source.key}.idempotency.concurrent", "§6.4", "The same key twice at once acts once: the first answer, or in_progress") {
@@ -148,6 +153,7 @@ internal class Actions(
         }
         for (target in options.actOn) {
             val source = sources.firstOrNull { it.key == target.source } ?: throw CannotRun("--act-on names ${target.source}, which isn't one of its sources")
+            if (source.givesStream) throw CannotRun("--act-on names ${target.source}, which gives a stream: it has nothing to get or stop (§6.7)")
             report.section("Source \"${source.key}\": acting on ${target.catalogue} ${target.id} (--may-act)")
             act(source, target)
         }

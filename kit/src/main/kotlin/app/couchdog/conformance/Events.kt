@@ -121,6 +121,7 @@ internal class Events(
      */
     private fun importsMatch(source: Paired, log: StandIn.StreamLog, quiet: Boolean) {
         report.check("${source.key}.events.imports-match", "§6.1, §7", "Its imported events and GET imports carry the identical at for each import") {
+            if (source.givesStream) skip("a stream source brings nothing into the library, so it has no imports (§6.1)")
             if (quiet) skip("no events")
             val imported = standIn.read { log.events.values.filter { it.string("type") == "imported" } }
             if (imported.isEmpty()) skip("it sent no imported event during the run, so there was none to compare")

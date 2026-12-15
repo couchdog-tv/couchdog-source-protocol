@@ -18,9 +18,10 @@ val ERROR_STATUS = mapOf(
     "forbidden" to 403,
     "not_found" to 404,
     "cannot" to 409, "idempotency_conflict" to 409, "in_progress" to 409, "cannot_adopt" to 409,
-    "path_mismatch" to 409, "unknown_stream" to 409,
+    "path_mismatch" to 409, "unknown_stream" to 409, "stream_limit" to 409,
     "gone" to 410, "code_expired" to 410,
     "too_many" to 429,
+    "not_in_region" to 451,
     "unsupported" to 501,
     "not_ready" to 503,
 )

@@ -19,7 +19,7 @@ internal class Reads(
     private val wire: Wire,
     private val token: String,
     private val source: Paired,
-    options: Options,
+    private val options: Options,
     private val report: Report,
 ) {
     private val timeouts = options.timeouts
@@ -47,9 +47,11 @@ internal class Reads(
         oneByOne(titles, samples)
         byIds(samples)
         if (source.kind == "show") episodes(titles, samples)
-        files(samples)
+        // A stream source has no files, folders or imports (§6.1, §6.7): its own checks instead.
+        if (!source.givesStream) files(samples)
         standing()
-        checkPaths()
+        if (!source.givesStream) checkPaths()
+        if (source.givesStream) Streams(wire, token, source, options, report).run(titles)
         report.section("Source \"${source.key}\": pieces' reads (§6.2), it lists ${source.pieces.sorted().ifEmpty { listOf("none") }}")
         pieces(samples)
     }
@@ -207,8 +209,13 @@ internal class Reads(
         }
     }
 
-    /** What doesn't depend on a title: disk, imports, upcoming, health, events. */
+    /** What doesn't depend on a title: disk and imports (not a stream source's, §6.1), upcoming, health, events. */
     private fun standing() {
+        if (!source.givesStream) library()
+        upcomingHealthEvents()
+    }
+
+    private fun library() {
         report.check(id("disk"), "§6.1", "GET disk: its free and total space, or 404 when it can't say") {
             val answer = get("disk")
             if (answer.status == 404) {
@@ -243,6 +250,9 @@ internal class Reads(
         report.check(id("imports.bad-time"), "§6.6", "GET imports?since=yesterday (not a time) is bad_request") {
             refused(get("imports", "since" to "yesterday"), "bad_request")
         }
+    }
+
+    private fun upcomingHealthEvents() {
         val from = Instant.now().minus(1, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS)
         val to = from.plus(31, ChronoUnit.DAYS)
         report.check(id("upcoming"), "§6.1", "GET upcoming?from=&to=: what it expects then") {
