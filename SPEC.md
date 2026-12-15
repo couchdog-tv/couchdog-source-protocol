@@ -157,8 +157,8 @@ Under `/couchdog/v1/sources/{sourceId}/`. Schemas: `calls.json` (named below by 
 - **`imports`**: each entry is one import (a film, or a show's episode), at the time it came in. `since` is inclusive
   (an import at exactly `since` is in the answer) and `until` exclusive. An import's time never changes, and its entry
   here and its `imported` event (§7) carry the same time, to the millisecond: however each is written (§1), they read
-  as the same instant, and a source that keeps finer times keeps them, but an import is known by its millisecond.
-  Couchdog knows an import it already told by its source, title, episode and that time.
+  as the same instant, and a source that keeps finer times keeps them, but an import is known by its time truncated
+  to the millisecond. Couchdog knows an import it already told by its source, title, episode and that time.
 - **`get`** names the title by `ids`. `seasons` are the ones asked for (Couchdog has already decided how many). With
   `episode`, `seasons` is exactly one season and only that episode is asked for. `shown` is how Couchdog showed the
   episode, for a source that wants it. The answer: the source's `title` id; the `episodes` it now wants (ids; empty for
