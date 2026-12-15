@@ -15,7 +15,8 @@ Words: **Couchdog** is the household's server. A **connector** is one program at
   schema allows it. A reader treats `null` as absent. Absent lists are empty; absent booleans are `false`.
 - **Enums are open.** A sender sends only the values of the revision it speaks (§3), which is what the schemas check.
   A reader takes a value it doesn't recognise as unknown, never as an error: an unknown `piece` is ignored, an unknown
-  download `state` reads as "can't say", an unknown `error` is read by its HTTP status (§6.6). A source whose `kind`,
+  download `state` reads as "can't say", an unknown health `state` reads as `problems`, keeping its `said` (§8), an
+  unknown `error` is read by its HTTP status (§6.6). A source whose `kind`,
   `speed` or `gives` Couchdog doesn't recognise isn't used, and Couchdog says so in its health ("needs a newer
   Couchdog").
 - **Times** are RFC 3339 in UTC, with an upper case `T` and `Z` (`2026-12-13T20:15:00Z`; fractions of a second
@@ -97,7 +98,10 @@ Couchdog with several connectors.
 **Finding connectors.** A connector listens by default on port 8789 for HTTP and 8790 for HTTPS (another can be set),
 and may advertise itself by mDNS/DNS-SD as `_couchdog-source._tcp`, with TXT records `name=` (its name, as in its
 handshake) and `tls=0|1` (whether that port is HTTPS). So a client can find any connector without knowing which
-program it is, then ask its handshake. The conformance kit checks none of this: it's given the address.
+program it is, then ask its handshake. Anything on the network can advertise, so a client offers a connector found on
+another machine only when it advertises `tls=1`, where the certificate's check guards pairing (step 2); plain HTTP is
+offered only on the same machine or its containers' network. The TXT `name` is unverified, and shown as such until
+the connector is paired. The conformance kit checks none of this: it's given the address.
 
 1. **The connector shows a code**: 6 digits, valid for 10 minutes, used once, in its log and on its own page. Where
    it's reached over HTTPS it also shows its certificate's **check**: the first 8 characters of the SHA-256 of its
@@ -182,17 +186,22 @@ Under `/couchdog/v1/sources/{sourceId}/`. Schemas: `calls.json` (named below by 
   as the same instant, and a source that keeps finer times keeps them, but an import is known by its time truncated
   to the millisecond. Couchdog knows an import it already told by its source, title, episode and that time.
 - **`get`** names the title by `ids`. `seasons` are the ones asked for (Couchdog has already decided how many): a list
-  of season numbers, or from revision 2 the string `"all"`, every regular season the source's catalogue lists now
-  (specials, season 0, only when listed as a number). From revision 2, `future: true` also wants the seasons that come
-  out later; a source offers it only when its handshake lists the `follows_future` piece, and without it `future:
-  true` is `unsupported` and nothing is done (where §6.4's order checks for the call). Nothing is implied by leaving a
-  field out: no `seasons` (or an empty list) wants no season, and no `future` wants none to come. With `episode`,
+  of season numbers, or from revision 2 the string `"all"`: every regular season with at least one episode aired (or
+  released) now, never season 0 (specials only when listed as a number), in `get` and `follow` alike. Seasons yet to
+  come, announced or not, are `future`'s: from revision 2, `future: true` also wants the seasons that come out later;
+  a source offers it only when its handshake lists the `follows_future` piece, and without it `future: true` is
+  `unsupported` and nothing is done (where §6.4's order checks for the call). From revision 2, nothing is implied by
+  leaving a field out: no `seasons` (or an empty list) wants no season, and no `future` wants none to come. A
+  revision-1 source's handling of a show's `get` without `seasons` is undefined, so Couchdog always sends `seasons` to
+  one (as for `follow`, §6.2). With `episode`,
   `seasons` is exactly one season and only that episode is asked for. `shown` is how Couchdog showed the
   episode, for a source that wants it. The answer: the source's `title` id; the `episodes` it now wants (ids; empty for
   a film); and `claim`, what this request added: `seasons` newly wanted (as numbers, for `"all"` too), `alreadyHere` (everything asked for was
   already on disk) and `alreadyWanted` (it was already being got). `said` is optional words for the person. Asked
   again for what it already wants, it claims nothing new: `seasons` empty, and `alreadyWanted` or `alreadyHere`.
 - **`stop`** stops getting the title (with `season`, that season): it's no longer `wanted`, and what's on disk stays.
+  Without `season` it also ends `future`. A title's `future` (revision 2, from a source with `follows_future`) says
+  whether it's following the seasons to come.
 - **A source never learns who asked**: no person's name or id is ever sent.
 - **A stream source** (§6.7) brings nothing into the library, so `get`, `stop`, `disk`, `imports` and
   `titles/{id}/files` are `unsupported` for it; `upcoming` lists what it expects to add, or nothing.

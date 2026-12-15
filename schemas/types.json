@@ -296,6 +296,9 @@
         },
         "playable": {
           "$ref": "types.json#/$defs/Playable"
+        },
+        "future": {
+          "type": "boolean"
         }
       },
       "required": [

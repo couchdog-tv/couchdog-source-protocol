@@ -42,7 +42,7 @@ It needs Java 21 or later. Build it (`cd kit && ./gradlew shadowJar`, or take th
 this repository's CI), then, with the connector showing a pairing code:
 
 ```sh
-java -jar kit/build/libs/couchdog-conformance.jar --address http://localhost:8790 --code 123456
+java -jar kit/build/libs/couchdog-conformance.jar --address http://localhost:8789 --code 123456
 ```
 
 - **Over HTTPS**, give the certificate check the connector shows (`--check ABCD2345`), or confirm it when asked.

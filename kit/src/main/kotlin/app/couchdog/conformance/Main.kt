@@ -36,7 +36,7 @@ takes its events with a stand-in Couchdog, and unpairs.
 
   Exits 0 when every check passed, 1 when one failed, 2 when the kit couldn't run.
 
-  couchdog-conformance fake-source [--port 8790] [--https] [--streams] [--break NAME,...]
+  couchdog-conformance fake-source [--port 8789, or 8790 with --https] [--https] [--streams] [--break NAME,...]
 
     A fake connector that passes, or with --break fails in one way (to see what a failure looks like).
     --streams adds two sources that give a stream (revision 2), as a stream breakage does:
@@ -116,7 +116,7 @@ private fun fakeSource(args: List<String>) {
         }
     }.orEmpty().toSet()
     val fake = FakeSource(breakages, streams = "streams" in flags || breakages.any { it.streams })
-    val started = fake.start(port = flags["port"]?.toIntOrNull() ?: 8790, https = "https" in flags, host = "0.0.0.0")
+    val started = fake.start(port = flags["port"]?.toIntOrNull() ?: if ("https" in flags) 8790 else 8789, https = "https" in flags, host = "0.0.0.0")
     println("Fake connector at ${started.address}${if (breakages.isEmpty()) "" else ", broken: ${breakages.joinToString { it.flag }}"}")
     started.check?.let { println("Certificate check: $it") }
     println("Pairing code: ${fake.code} (a new one is printed whenever it changes)")

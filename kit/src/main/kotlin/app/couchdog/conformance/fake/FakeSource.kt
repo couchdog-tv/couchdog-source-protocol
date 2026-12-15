@@ -130,6 +130,8 @@ enum class Breakage(
     SINCE_EXCLUSIVE("since-exclusive", "imports.since", "imports leaves out an import at exactly since"),
     PRUNES_YOUNG("prunes-young", "events.kept", "it no longer keeps its first 50 events, written minutes ago"),
     ALL_TAKES_SPECIALS("all-takes-specials", "act.get.all", "seasons \"all\" wants the specials too"),
+    ALL_TAKES_UNAIRED("all-takes-unaired", "act.get.all", "seasons \"all\" wants an announced season with nothing aired"),
+    STOP_KEEPS_FUTURE("stop-keeps-future", "act.stop", "stop leaves the title following the seasons to come"),
     FUTURE_WITHOUT_PIECE("future-without-piece", "actions.future", "the films take future though they don't list follows_future"),
     NO_TEST_EVENT("no-test-event", "events.test", "events/test answers, and writes no event"),
     KEY_NOT_REQUIRED("key-not-required", "actions.key-missing", "actions need no Idempotency-Key"),
@@ -249,6 +251,9 @@ class FakeSource(
 
     /** Titles and seasons stopped (`shows/3`, `shows/3/1`), and titles deleted, by actions. */
     private val unwanted = mutableSetOf<String>()
+
+    /** Titles following the seasons to come (`future`, revision 2), until a stop of the whole title. */
+    private val following = mutableSetOf<String>()
     private val deleted = mutableSetOf<String>()
 
     /** Whether any action changed anything: the kit's tests check that, without --may-act, none did. */
@@ -282,7 +287,8 @@ class FakeSource(
                 JsonObject(s.jsonObject + ("wanted" to JsonPrimitive("$key/${t.id}/$n" !in unwanted)))
             }
             val wanted = "$key/${t.id}" !in unwanted
-            return JsonObject(t + ("wanted" to JsonPrimitive(wanted)) + (seasons?.let { mapOf("seasons" to JsonArray(it)) } ?: emptyMap()))
+            val future = if ("follows_future" in pieces) mapOf("future" to JsonPrimitive("$key/${t.id}" in following)) else emptyMap()
+            return JsonObject(t + ("wanted" to JsonPrimitive(wanted)) + (seasons?.let { mapOf("seasons" to JsonArray(it)) } ?: emptyMap()) + future)
         }
     }
 
@@ -426,6 +432,8 @@ class FakeSource(
                     val t = byIds(s, body) ?: return@action notFound()
                     val season = (body["season"] as? JsonPrimitive)?.content?.toIntOrNull()
                     if (!broken(Breakage.STOP_KEEPS_WANTED)) synchronized(lock) { unwanted += if (season == null) "${s.key}/${t.id}" else "${s.key}/${t.id}/$season" }
+                    // The whole title: future ends too (§6.1).
+                    if (season == null && !broken(Breakage.STOP_KEEPS_FUTURE)) synchronized(lock) { following -= "${s.key}/${t.id}" }
                     said("Stopped ${t.name}")
                 }
             }
@@ -810,8 +818,10 @@ class FakeSource(
         val all = (asked as? JsonPrimitive)?.content == "all"
         val listed = (asked as? JsonArray)?.map { it.jsonPrimitive.int }.orEmpty()
         // "all": every regular season it lists now; specials only when asked for by number (§6.1).
-        fun seasonsOf(t: JsonObject) = if (!all) listed else
-            t["seasons"]?.jsonArray?.map { it.jsonObject.getValue("number").jsonPrimitive.int }?.filter { it > 0 || broken(Breakage.ALL_TAKES_SPECIALS) }.orEmpty()
+        // "all": every regular season with an episode aired now; never specials, never seasons to come (§6.1).
+        fun seasonsOf(t: JsonObject) = if (!all) listed else t["seasons"]?.jsonArray?.map { it.jsonObject }
+            ?.filter { (it.getValue("number").jsonPrimitive.int > 0 || broken(Breakage.ALL_TAKES_SPECIALS)) && ((it["aired"]?.jsonPrimitive?.int ?: 0) > 0 || broken(Breakage.ALL_TAKES_UNAIRED)) }
+            ?.map { it.getValue("number").jsonPrimitive.int }.orEmpty()
         val episode = (body["episode"] as? JsonPrimitive)?.content?.toIntOrNull()
         // Not kept yet: found in its catalogue, and added, wanting only the seasons asked for.
         val kept = byIds(s, body)
@@ -833,6 +843,7 @@ class FakeSource(
         }
         val isNew = kept == null
         val seasons = seasonsOf(t)
+        if ((body["future"] as? JsonPrimitive)?.content == "true") synchronized(lock) { following += "${s.key}/${t.id}" }
         val (newly, before) = synchronized(lock) {
             val wantedBefore = !isNew && "${s.key}/${t.id}" !in unwanted && seasons.all { "${s.key}/${t.id}/$it" !in unwanted }
             val newly = when {
@@ -1125,9 +1136,10 @@ private object Data {
         listOf(JsonObject(film(40, "Borrowed Light", 2019) - "file" - "fileAddedAt" + ("hasFile" to JsonPrimitive(false))))
     } else {
         val show = show(55, "Low Tide", mapOf("tvdb" to "300055", "tmdb" to "90055"))
-        // With specials (season 0), which "all" leaves out.
+        // With specials (season 0) and an announced season 3 with nothing aired, both of which "all" leaves out.
         val specials = buildJsonObject { put("number", 0); put("wanted", false); put("files", 0); put("aired", 2); put("total", 2) }
-        val seasons = JsonArray(listOf(specials) + show.getValue("seasons").jsonArray)
+        val announced = buildJsonObject { put("number", 3); put("wanted", false); put("files", 0); put("aired", 0); put("total", 8) }
+        val seasons = JsonArray(listOf(specials) + show.getValue("seasons").jsonArray + announced)
         listOf(JsonObject(show + ("hasFile" to JsonPrimitive(false)) + ("files" to JsonPrimitive(0)) + ("seasons" to seasons)))
     }
 
