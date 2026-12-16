@@ -159,6 +159,8 @@ pairing = {
                                          "description": "SHA-256 of Couchdog's certificate, when its address is HTTPS"}},
                         ["instance", "address"]),
         "eventsToken": TOKEN,
+        # Couchdog's own revision, from 6 (SPEC §3): an open connector takes no pairing without it.
+        "revision": {"type": "integer", "minimum": 6},
         "sources": arr(obj({"key": KEY, "sourceId": KEY, "adopt": B}, ["key", "sourceId"]), minItems=1),
         "space": obj({"kind": enum("library", "media_server"), "roots": arr(S1, minItems=1)}, ["kind", "roots"]),
     }, ["code", "couchdog", "eventsToken", "sources", "space"]) | {

@@ -228,6 +228,7 @@ class Kit(private val options: Options, private val report: Report) {
                 put("address", at)
                 couchdog.certificate?.let { put("certificate", it) }
             }
+            put("revision", REVISION)
             put("eventsToken", eventsToken)
             putJsonArray("sources") {
                 keys.forEach { key -> add(buildJsonObject { put("key", key); put("sourceId", sourceIdOf(key)) }) }
@@ -494,7 +495,8 @@ class Kit(private val options: Options, private val report: Report) {
             "a pairing naming only some of its sources, answered for those alone (the kit names them all, and checks it's answered for exactly those) (§5)",
             "adopting a stream source's id from the same Couchdog instance (§5)",
             "a pairing page from another machine than the kit's (it reads it from this machine's own addresses); what it shows once signed in; that it says the code changes every 10 minutes and, over HTTPS, shows the certificate's check (§5)",
-            "a connector whose events are read: each visitor's code of their own, its limits per address, and pairings never used being forgotten; that it serves every Couchdog it's paired with the same (§5)",
+            "a connector open to anyone: each visitor's code of their own, its limits per address, and pairings never used being forgotten; that it serves every Couchdog it's paired with the same and keeps each pairing's state apart, has only stream sources, never updates itself at a Couchdog's asking, refuses a pairing without revision 6, and never ends a pairing for another naming the same instance (§5)",
+            "a connector never sending events on a pairing made to be read, and one that changes its events keeping each pairing as it was made (§7)",
             "a pairing checked by its name staying so, and one pinned staying pinned (§5)",
             "events sent to the address checked at pairing, never the name looked up again; a connector behind its own proxy judging where a pairing came from; the addresses its settings allow (§5)",
             "a connector's update: tries again after a network failure at most an hour apart, a download that isn't what its release says as a problem, the update it switches to being the one it said was ready and still its newest, a new version that doesn't start well gone back from and not tried again, and a blocked connector never asked (§9); POST /couchdog/v1/update only with --may-update",

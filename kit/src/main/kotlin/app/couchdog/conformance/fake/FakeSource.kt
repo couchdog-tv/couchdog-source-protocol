@@ -48,6 +48,7 @@ import javax.net.ssl.SSLContext
 import app.couchdog.conformance.PinnedTrust
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
@@ -307,6 +308,8 @@ class FakeSource(
     /** One source's stream in a pairing: its events (`seq` is the place in [log], from 1), and how far Couchdog took them. */
     private class Stream(val id: String, val sourceId: String) {
         val log = mutableListOf<JsonObject>()
+        /** The last number written, kept when the log is pruned to nothing. */
+        var last = 0L
         var taken = 0L
         var reaches = true
         var stopped = false
@@ -641,8 +644,9 @@ class FakeSource(
                 withStream(call) { _, stream ->
                     if (call.parameters["stream"] != stream.id) return@withStream call.error(409, "unknown_stream", "No stream ${call.parameters["stream"]} here")
                     val after = call.parameters["after"]?.toLongOrNull() ?: 0
-                    val earliest = synchronized(lock) { stream.log.firstOrNull()?.getValue("seq")?.jsonPrimitive?.long }
-                    if (earliest != null && after + 1 < earliest) {
+                    // Keeping none, the earliest is the number its next event will have (§7).
+                    val earliest = synchronized(lock) { stream.log.firstOrNull()?.getValue("seq")?.jsonPrimitive?.long ?: (stream.last + 1) }
+                    if (after + 1 < earliest) {
                         // From revision 6, a gone names the first event it still keeps (§7).
                         val from = earliest.takeIf { revision >= 6 && !broken(Breakage.GONE_WITHOUT_FROM) }
                         return@withStream call.respondText(
@@ -928,6 +932,10 @@ class FakeSource(
             java.net.URI(named.scheme, null, host, named.port, named.path, null, null).toString()
         } ?: named.toString()
         val now = Instant.now()
+        // An open connector takes no pairing from a Couchdog before revision 6 (§5).
+        if (eachVisitor && (request["revision"]?.jsonPrimitive?.intOrNull ?: 0) < 6) {
+            return call.error(400, "bad_request", "This connector needs a Couchdog that speaks revision 6 of the source protocol")
+        }
         val refusal: Triple<Int, String, String?>? = synchronized(lock) {
             used?.let { u ->
                 if (u.code == asked && u.instance == from && now.isBefore(u.at.plusSeconds(CODE_LIFE.inWholeSeconds)) && u.request == request &&
@@ -966,8 +974,8 @@ class FakeSource(
                 // A fake keeps no ids of an earlier pairing to vouch for.
                 return@synchronized Triple(409, "cannot_adopt", "This connector can't take over ${adopting.joinToString { it.getValue("sourceId").jsonPrimitive.content }}")
             }
-            // Pairing again from the same Couchdog replaces the old pairing.
-            pairings.removeAll { it.instance == from }
+            // Pairing again from the same Couchdog replaces the old pairing; open to anyone, it never ends another (§5).
+            if (!eachVisitor) pairings.removeAll { it.instance == from }
             val token = if (broken(Breakage.SHORT_TOKEN)) "short-token-1234" else newToken()
             issued += token
             val ids = asks.filter { it.getValue("key").jsonPrimitive.content in sources }
@@ -1178,12 +1186,13 @@ class FakeSource(
 
     // Events (spec §7): written to each stream's log, and sent to Couchdog until it has taken them.
 
-    private fun lastSeq(stream: Stream) = stream.log.lastOrNull()?.getValue("seq")?.jsonPrimitive?.long ?: 0
+    private fun lastSeq(stream: Stream) = stream.log.lastOrNull()?.getValue("seq")?.jsonPrimitive?.long ?: stream.last
 
     private fun write(stream: Stream, event: JsonObject) = synchronized(lock) {
         val seq = lastSeq(stream) + if (broken(Breakage.NUMBERING_SKIPS) && stream.log.size == 2) 2 else 1
         val written = if (broken(Breakage.MALFORMED_EVENT) && stream.log.size == 1) buildJsonObject { put("at", event.getValue("at")); put("type", "imported") } else event
         stream.log += JsonObject(mapOf("seq" to JsonPrimitive(seq)) + written)
+        stream.last = seq
     }
 
     @Volatile private var closed = false
