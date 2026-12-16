@@ -93,6 +93,8 @@ enum class Breakage(
     val streams: Boolean = false,
     /** Broken in how it updates itself: met only by a run that may ask it to (`--may-update`, §9). */
     val updates: Boolean = false,
+    /** Broken in a connector whose events are read (revision 6, §7): met by a fake with `events = "read"`. */
+    val reads: Boolean = false,
 ) {
     HANDSHAKE_NEEDS_TOKEN("handshake-needs-token", "handshake.answers", "the handshake asks for a token"),
     HANDSHAKE_NO_REVISION("handshake-no-revision", "handshake.answers", "the handshake leaves out revision"),
@@ -204,6 +206,11 @@ enum class Breakage(
     UPDATE_POST_200("update-post-200", "update.post", "asked to update, it answers 200", updates = true),
     UPDATE_RESTARTS_ON_409("update-restarts-on-409", "update.download", "having answered 409, it restarts into its update as soon as it has it", updates = true),
     UPDATE_NEVER_BACK("update-never-back", "update.back", "it answers 202, restarts, and never comes back", updates = true),
+    GONE_WITHOUT_FROM("gone-without-from", "events.delivery", "its events answered gone, with no from"),
+    EVENTS_REVISION_5("events-revision-5", "handshake.events", "it says its events are read, and that it's written to revision 5", reads = true),
+    READ_SENDS("read-sends", "events.not-sent", "it says its events are read, and sends them too", reads = true),
+    READ_UNREACHED("read-unreached", "events.health", "its events read, its health says reachesCouchdog: false", reads = true),
+    READ_SKIPS_TESTS("read-skips-tests", "events.read", "its events read, events/test writes no event", reads = true),
 }
 
 /**
@@ -219,7 +226,7 @@ class FakeSource(
     private val streams: Boolean = false,
     private val library: Boolean = true,
     /** The spec's revision it says it's written to: a later one than the kit knows is the kit's to say it can't judge. */
-    private val revision: Int = 5,
+    private val revision: Int = 6,
     /** Headers its plays carry beside the one their URLs need (a `Referer`, an API version). */
     private val playHeaders: Map<String, String> = emptyMap(),
     /** Whether its streamed shows have anything to play yet: without, every season's files is 0, which is honest (§6.7). */
@@ -256,8 +263,21 @@ class FakeSource(
     private val pageSignIn: String? = null,
     /** Its pairing page is on a port of its own, plain HTTP, as Relayarr's is beside its HTTPS protocol. Not a breakage. */
     private val pageOwnPort: Boolean = false,
+    /** How its events are delivered (revision 6, §7): `send`, `read`, or null to say nothing (sent). */
+    private val events: String? = null,
+    /** Its page gives each visitor a code of their own (§5, revision 6), as a connector whose events are read may. */
+    private val eachVisitor: Boolean = false,
 ) {
     private fun broken(b: Breakage) = b in breakages
+
+    /** Its events are read by Couchdog: it sends none, and takes a pairing from any address (§5, §7). */
+    private val read get() = events == "read"
+
+    /** The codes its page gave visitors, each with when it was made (§5, revision 6). */
+    private val visitorCodes = mutableMapOf<String, Instant>()
+
+    /** A code of its own for a visitor to its page, as a visit makes one: what a test pairs with. */
+    fun visit(): String = synchronized(lock) { newCode().also { visitorCodes[it] = Instant.now() } }
 
     private val instance = UUID.randomUUID().toString()
     private val random = SecureRandom()
@@ -373,7 +393,7 @@ class FakeSource(
     /** `http` or `https`, as it's served: its streams' URLs are on its own address. */
     @Volatile private var scheme = "http"
 
-    class Started(val address: String, val check: String?, private val stopping: () -> Unit) {
+    class Started(val address: String, val check: String?, val certificate: X509Certificate?, private val stopping: () -> Unit) {
         fun stop() = stopping()
     }
 
@@ -405,7 +425,7 @@ class FakeSource(
             null
         }
         pagePort = pageServer?.let { runBlocking { it.engine.resolvedConnectors().first().port } }
-        return Started("${if (https) "https" else "http"}://$shownHost:$bound", check) {
+        return Started("${if (https) "https" else "http"}://$shownHost:$bound", check, keys?.getCertificate("fake") as X509Certificate?) {
             synchronized(serving) {
                 closed = true
                 server?.stop(0, 0)
@@ -529,7 +549,8 @@ class FakeSource(
             get("health") {
                 withStream(call) { _, stream ->
                     if (broken(Breakage.SLOW_HEALTH)) delay(slow)
-                    val reaches = synchronized(lock) { stream.reaches }
+                    // Its events read, no delivery of its can fail (§8).
+                    val reaches = if (read) !broken(Breakage.READ_UNREACHED) else synchronized(lock) { stream.reaches }
                     call.json(buildJsonObject {
                         put("state", if (needsSetup) "needs_setup" else "fine")
                         if (needsSetup) putJsonArray("said") { add(JsonPrimitive("Add your provider's account on the connector's page")) }
@@ -542,7 +563,7 @@ class FakeSource(
                 action(call, null) { _, stream, _ ->
                     // Long enough that the same key sent twice at once finds the first still running.
                     delay(TEST_EVENT_TAKES_MS)
-                    if (!broken(Breakage.NO_TEST_EVENT)) write(stream, buildJsonObject { put("at", Instant.now().toString()); put("type", "test") })
+                    if (!broken(Breakage.NO_TEST_EVENT) && !broken(Breakage.READ_SKIPS_TESTS)) write(stream, buildJsonObject { put("at", Instant.now().toString()); put("type", "test") })
                     if (broken(Breakage.TEST_EVENT_NO_SAID)) Reply(204, null) else said("Test event sent")
                 }
             }
@@ -621,7 +642,14 @@ class FakeSource(
                     if (call.parameters["stream"] != stream.id) return@withStream call.error(409, "unknown_stream", "No stream ${call.parameters["stream"]} here")
                     val after = call.parameters["after"]?.toLongOrNull() ?: 0
                     val earliest = synchronized(lock) { stream.log.firstOrNull()?.getValue("seq")?.jsonPrimitive?.long }
-                    if (earliest != null && after + 1 < earliest) return@withStream call.error(410, "gone", "Events before $earliest are no longer kept")
+                    if (earliest != null && after + 1 < earliest) {
+                        // From revision 6, a gone names the first event it still keeps (§7).
+                        val from = earliest.takeIf { revision >= 6 && !broken(Breakage.GONE_WITHOUT_FROM) }
+                        return@withStream call.respondText(
+                            buildJsonObject { put("error", "gone"); put("said", "Events before $earliest are no longer kept"); from?.let { put("from", it) } }.toString(),
+                            contentType(), HttpStatusCode.Gone,
+                        )
+                    }
                     val (page, more) = synchronized(lock) {
                         val rest = stream.log.filter { it.getValue("seq").jsonPrimitive.long > after }
                         val page = if (broken(Breakage.EVENTS_PAGE_TOO_BIG)) rest else rest.take(EVENTS_PAGE)
@@ -741,7 +769,7 @@ class FakeSource(
     }
 
     /** Its pairing page, or what asks for its sign-in. */
-    private suspend fun showPage(call: ApplicationCall) = when {
+    private suspend fun showPage(call: ApplicationCall): Unit = when {
         pageSignIn == "redirect" -> call.respondRedirect("/sign-in")
         pageSignIn == "401" -> call.respondText("Sign in to see the pairing code.", ContentType.Text.Plain, HttpStatusCode.Unauthorized)
         broken(Breakage.PAGE_FORBIDDEN) -> call.respondText("The pairing code is shown only on this machine.", ContentType.Text.Plain, HttpStatusCode.Forbidden)
@@ -750,6 +778,7 @@ class FakeSource(
 
     /** Its pairing page: the code grouped as people read it, each group its own element, and that it changes. */
     private fun page(): String {
+        val code = if (eachVisitor) visit() else this.code
         val shown = when {
             broken(Breakage.PAGE_WITHOUT_CODE) -> "The pairing code is in this connector's log."
             broken(Breakage.PAGE_CODE_IN_SCRIPT) -> "Pairing code: <b id=code></b><script>document.getElementById('code').textContent = '$code'</script>"
@@ -765,6 +794,7 @@ class FakeSource(
             broken(Breakage.STREAM_REVISION_1) -> 1
             broken(Breakage.UPDATE_REVISION_3) -> 3
             broken(Breakage.PAIRING_REVISION_4) -> 4
+            broken(Breakage.EVENTS_REVISION_5) -> 5
             else -> revision
         }
         if (!broken(Breakage.HANDSHAKE_NO_REVISION)) put("revision", says)
@@ -780,6 +810,8 @@ class FakeSource(
                 put("said", "Open Fake connector's page and enter the code it shows.")
             }
         }
+        // How its events are delivered is revision 6's (§7).
+        if (events != null && (says >= 6 || broken(Breakage.EVENTS_REVISION_5))) put("events", events)
         putJsonArray("sources") {
             sources.values.forEach { s ->
                 add(buildJsonObject {
@@ -881,7 +913,8 @@ class FakeSource(
         // Events go back only to the host the pairing came from (§5, revision 5), without using the code.
         val named = java.net.URI(request.getValue("couchdog").jsonObject.getValue("address").jsonPrimitive.content)
         val events = named.host?.removeSurrounding("[", "]") ?: return call.error(400, "bad_request", "Couchdog's address names no host")
-        val checked = if (revision >= 5 && !broken(Breakage.EVENTS_TO_ANY_HOST)) {
+        // Its events read, it never calls Couchdog, and takes a pairing from any address (§5, revision 6).
+        val checked = if (revision >= 5 && !read && !broken(Breakage.EVENTS_TO_ANY_HOST)) {
             checkedAddress(events, call.request.local.remoteAddress) ?: return call.error(
                 400, "bad_request",
                 "Couchdog's address names $events, and this pairing came from ${call.request.local.remoteAddress}: name the address it comes from, or allow it in this connector's settings",
@@ -906,12 +939,14 @@ class FakeSource(
             wrongCodeTimes.removeAll { it.isBefore(now.minusSeconds(3600)) }
             if (wrongCodeTimes.size >= MAX_WRONG_AN_HOUR) return@synchronized Triple(429, "too_many", "Too many wrong codes: try again in an hour")
             val usedAgain = broken(Breakage.CODE_REUSABLE) && used?.code == asked
-            if (asked != code && !usedAgain && !broken(Breakage.WRONG_CODE_ACCEPTED) && !broken(Breakage.TOKEN_AT_CUT)) {
+            visitorCodes.entries.removeAll { it.value.isBefore(now.minusSeconds(CODE_LIFE.inWholeSeconds)) }
+            val visitor = asked in visitorCodes
+            if (asked != code && !usedAgain && !visitor && !broken(Breakage.WRONG_CODE_ACCEPTED) && !broken(Breakage.TOKEN_AT_CUT)) {
                 wrongCodeTimes.addLast(now)
                 if (++wrongCodes >= WRONG_CODES) renewCode()
                 return@synchronized Triple(401, "wrong_code", "That isn't the code the connector shows")
             }
-            if (now.isAfter(codeMadeAt.plusSeconds(CODE_LIFE.inWholeSeconds))) {
+            if (!visitor && now.isAfter(codeMadeAt.plusSeconds(CODE_LIFE.inWholeSeconds))) {
                 renewCode()
                 return@synchronized Triple(410, "code_expired", "That code has expired: use the new one")
             }
@@ -967,7 +1002,7 @@ class FakeSource(
                 }
             }
             used = Used(asked, from, now, request, answer)
-            if (!broken(Breakage.CODE_REUSABLE)) renewCode()
+            if (visitor) visitorCodes.remove(asked) else if (!broken(Breakage.CODE_REUSABLE)) renewCode()
             Triple(200, "", Json.encodeToString(JsonObject.serializer(), answer))
         }
         if (refusal!!.first == 200) {
@@ -1159,7 +1194,8 @@ class FakeSource(
         while (!closed) {
             val due = synchronized(lock) {
                 val now = Instant.now()
-                pairings.flatMap { p -> p.streams.values.map { p to it } }.filter { (_, s) ->
+                // Its events read, it sends none (§7).
+                pairings.filter { !read || broken(Breakage.READ_SENDS) }.flatMap { p -> p.streams.values.map { p to it } }.filter { (_, s) ->
                     !s.stopped && lastSeq(s) > s.taken && s.failedAt?.let { now.isAfter(it.plusMillis(retryDelay().inWholeMilliseconds)) } != false
                 }
             }

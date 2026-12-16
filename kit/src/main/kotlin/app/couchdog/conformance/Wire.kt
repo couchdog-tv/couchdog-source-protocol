@@ -15,7 +15,11 @@ import java.security.MessageDigest
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
 import java.util.concurrent.TimeUnit
+import java.security.KeyStore
+import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLException
+import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.X509TrustManager
 import kotlin.time.Duration
@@ -71,9 +75,10 @@ class Fetched(
 
 /**
  * Calls one connector at [base] (no trailing slash): plain, or over HTTPS trusting only the certificate whose SHA-256
- * is [pinned] (hex), whatever name it was made for, as Couchdog does (§5).
+ * is [pinned] (hex), whatever name it was made for, as Couchdog does (§5). Over HTTPS with nothing pinned, its
+ * certificate is checked by its name (§5, revision 6), against [publicTrust] (null: this machine's own).
  */
-class Wire(val base: String, pinned: String?) {
+class Wire(val base: String, pinned: String?, publicTrust: X509TrustManager? = null) {
     private val client: OkHttpClient = OkHttpClient.Builder().apply {
         // Each call sets its own timeout (§6.5); none of OkHttp's own.
         connectTimeout(0, TimeUnit.MILLISECONDS)
@@ -85,6 +90,9 @@ class Wire(val base: String, pinned: String?) {
             val ssl = SSLContext.getInstance("TLS").apply { init(null, arrayOf(trust), null) }
             sslSocketFactory(ssl.socketFactory, trust)
             hostnameVerifier { _, _ -> true }
+        } else if (publicTrust != null) {
+            val ssl = SSLContext.getInstance("TLS").apply { init(null, arrayOf(publicTrust), null) }
+            sslSocketFactory(ssl.socketFactory, publicTrust)
         }
     }.build()
 
@@ -270,6 +278,44 @@ fun certificateAt(address: String): ByteArray {
         throw Unanswered("$address: no TLS answer (${e.message})")
     }
 }
+
+/** This machine's own certificate authorities, as the web trusts them. */
+fun systemTrust(): X509TrustManager = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
+    .apply { init(null as KeyStore?) }.trustManagers.filterIsInstance<X509TrustManager>().first()
+
+/**
+ * Whether the certificate an `https` [address] shows is valid for its host's name by [trust]'s certificate
+ * authorities: what lets Couchdog check a connector by its name, with nothing pinned (§5, revision 6). Never for an IP
+ * address.
+ */
+fun validForName(address: String, trust: X509TrustManager): Boolean {
+    val uri = URI(address)
+    val host = uri.host?.removeSurrounding("[", "]") ?: return false
+    if (isIpAddress(host)) return false
+    val port = if (uri.port == -1) 443 else uri.port
+    val ssl = SSLContext.getInstance("TLS").apply { init(null, arrayOf(trust), null) }
+    val wait = 10.seconds.inWholeMilliseconds.toInt()
+    return try {
+        (ssl.socketFactory.createSocket() as SSLSocket).use { socket ->
+            socket.sslParameters = socket.sslParameters.apply {
+                endpointIdentificationAlgorithm = "HTTPS"
+                serverNames = listOf(SNIHostName(host))
+            }
+            socket.connect(InetSocketAddress(host, port), wait)
+            socket.soTimeout = wait
+            socket.startHandshake()
+            true
+        }
+    } catch (e: SSLException) {
+        false
+    } catch (e: IOException) {
+        throw Unanswered("$address: no TLS answer (${e.message})")
+    }
+}
+
+/** Whether [host] is an IPv4 or IPv6 address written out, not a name. */
+fun isIpAddress(host: String): Boolean =
+    host.contains(':') || Regex("^[0-9]{1,3}(\\.[0-9]{1,3}){3}$").matches(host)
 
 /** A certificate's SHA-256 in lowercase hex: what's pinned, and what pairing sends (`pairing.json`'s `certificate`). */
 fun sha256Hex(der: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(der).joinToString("") { "%02x".format(it) }

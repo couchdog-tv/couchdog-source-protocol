@@ -39,11 +39,14 @@ class KitTest {
         cannotReadReleases: Boolean = false,
         pageSignIn: String? = null,
         pageOwnPort: Boolean = false,
+        events: String? = null,
+        eachVisitor: Boolean = false,
     ) = FakeSource(
         breakages, slow = 3.seconds, streams = streams, library = library, revision = revision,
         retry = 50.milliseconds, pruned = pruned, eventsAge = eventsAge, playHeaders = playHeaders, showsPlayable = showsPlayable,
         needsSetup = needsSetup, update = update, behind = behind, updateTakes = 300.milliseconds, restartTakes = 200.milliseconds,
         downloadStartsAgain = downloadStartsAgain, cannotReadReleases = cannotReadReleases, pageSignIn = pageSignIn, pageOwnPort = pageOwnPort,
+        events = events, eachVisitor = eachVisitor,
     )
 
     /** A run that may ask the connector to update itself (§9). */
@@ -63,13 +66,16 @@ class KitTest {
         check: (String?) -> String? = { it },
         /** A connector that keeps a pairing it was told to forget: the one the kit can't help. */
         keepsPairings: Boolean = false,
+        host: String = "127.0.0.1",
+        /** The code the run is given: the one it shows, or one its page gives a visitor. */
+        code: (FakeSource) -> String = { it.code },
     ): Report {
-        val started = fake.start(https = https)
+        val started = fake.start(https = https, host = host)
         val lines = mutableListOf<String>()
         try {
             val report = Report { lines += it }
             val acting = Options(
-                started.address, fake.code, check = check(started.check), timeouts = quick,
+                started.address, code(fake), check = check(started.check), timeouts = quick,
                 mayAct = true, mayDelete = true, actOn = listOf(ActOn("films", "tmdb", "70040"), ActOn("shows", "tvdb", "300055")),
             )
             Kit(options(acting), report).run()
@@ -121,7 +127,8 @@ class KitTest {
     fun `over HTTPS, another check stops it before anything is sent`() {
         val report = run(fake(), https = true, check = { "AAAAAAAA" })
         assertEquals(listOf(Outcome.FAIL), report.outcome("transport.certificate"))
-        assertEquals(1, report.results.size)
+        // Its certificate is its own, so not checked by name: nothing else was asked.
+        assertEquals(listOf("transport.by-name" to Outcome.SKIP, "transport.certificate" to Outcome.FAIL), report.results.map { it.id to it.outcome })
     }
 
     @Test
@@ -403,16 +410,73 @@ class KitTest {
         assertFalse(reports.updateAsked, "a connector that only reports was asked to update")
     }
 
+    /** A connector whose events are read (revision 6), its page giving each visitor a code of their own. */
+    private fun reader(breakages: Set<Breakage> = emptySet(), streams: Boolean = false, library: Boolean = true) =
+        fake(breakages, streams = streams, library = library, events = "read", eachVisitor = true)
+
+    @Test
+    fun `a connector whose events are read, each visitor given a code of their own, passes`() {
+        val report = run(reader(), code = { it.visit() })
+        assertEquals(0, report.failed, report.results.filter { it.outcome == Outcome.FAIL }.toString())
+        for (id in listOf("handshake.events", "pairing.page", "pairing.pairs", "events.not-sent", "shows.events.read", "films.events.read",
+            "shows.events.after", "shows.events.health", "films.events.health")) {
+            assertEquals(listOf(Outcome.PASS), report.outcome(id), id)
+        }
+        // It takes a pairing from any address, so the kit doesn't try one elsewhere.
+        assertEquals(listOf(Outcome.SKIP), report.outcome("pairing.events-host"))
+    }
+
+    @Test
+    fun `a connector of stream sources alone whose events are read, as one on the internet would be, passes`() {
+        val report = run(reader(streams = true, library = false), options = noActing, code = { it.visit() })
+        assertEquals(0, report.failed, report.results.filter { it.outcome == Outcome.FAIL }.toString())
+        assertEquals(listOf(Outcome.PASS), report.outcome("stream-films.events.read"))
+    }
+
+    @Test
+    fun `a certificate valid for the connector's name is checked by that name, with no check asked for`() {
+        // The fake's own certificate stands in for a public certificate authority's, for the name localhost.
+        val report = run(reader(), https = true, host = "localhost", code = { it.visit() }, check = { null }, options = { it.copy(publicTrust = trusting(it.address)) })
+        assertEquals(listOf(Outcome.PASS), report.outcome("transport.by-name"))
+        assertEquals(emptyList(), report.outcome("transport.certificate"))
+        assertEquals(0, report.failed, report.results.filter { it.outcome == Outcome.FAIL }.toString())
+    }
+
+    @Test
+    fun `a certificate of its own is pinned after its check, not checked by name`() {
+        val report = run(fake(), https = true, host = "localhost")
+        assertEquals(listOf(Outcome.SKIP), report.outcome("transport.by-name"))
+        assertEquals(listOf(Outcome.PASS), report.outcome("transport.certificate"))
+    }
+
+    /** Trusts, as a certificate authority, the certificate [address] shows. */
+    private fun trusting(address: String): javax.net.ssl.X509TrustManager {
+        val der = certificateAt(address)
+        val certificate = java.security.cert.CertificateFactory.getInstance("X.509").generateCertificate(der.inputStream())
+        val store = java.security.KeyStore.getInstance(java.security.KeyStore.getDefaultType()).apply { load(null, null); setCertificateEntry("ca", certificate) }
+        return javax.net.ssl.TrustManagerFactory.getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm()).apply { init(store) }
+            .trustManagers.filterIsInstance<javax.net.ssl.X509TrustManager>().first()
+    }
+
     @ParameterizedTest
     @EnumSource(Breakage::class)
     fun `a broken connector fails the check for what's broken`(breakage: Breakage) {
-        val fake = if (breakage.streams) fake(setOf(breakage), streams = true, library = false) else fake(setOf(breakage))
+        val fake = when {
+            breakage.streams -> fake(setOf(breakage), streams = true, library = false)
+            breakage.reads -> reader(setOf(breakage))
+            // A gone comes only from events it no longer keeps.
+            breakage == Breakage.GONE_WITHOUT_FROM -> fake(setOf(breakage), pruned = 30, eventsAge = 8.days)
+            else -> fake(setOf(breakage))
+        }
         val options = when {
             breakage.streams -> noActing
             breakage.updates -> updating
             else -> { it -> it }
         }
-        val report = run(fake, options = options, keepsPairings = breakage == Breakage.UNPAIR_KEEPS_TOKEN || breakage == Breakage.UPDATE_NEVER_BACK)
+        val report = run(
+            fake, options = options, keepsPairings = breakage == Breakage.UNPAIR_KEEPS_TOKEN || breakage == Breakage.UPDATE_NEVER_BACK,
+            code = { if (breakage.reads) it.visit() else it.code },
+        )
         if (breakage.fails == CANNOT_RUN) {
             assertTrue(report.cannotRun != null, "${breakage.flag} should stop the run, exit 2")
             if (breakage == Breakage.GET_WRONG_TITLE) {
