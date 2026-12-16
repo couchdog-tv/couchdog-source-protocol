@@ -693,6 +693,10 @@
         "said": {
           "type": "string",
           "minLength": 1
+        },
+        "from": {
+          "type": "integer",
+          "minimum": 1
         }
       },
       "required": [

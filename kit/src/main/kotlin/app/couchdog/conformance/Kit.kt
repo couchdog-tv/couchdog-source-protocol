@@ -49,6 +49,8 @@ data class Options(
     /** How many of each source's titles are read one by one. */
     val sample: Int = 5,
     val timeouts: Timeouts = Timeouts(),
+    /** The certificate authorities a connector checked by its name is checked against (§5): null, this machine's. */
+    val publicTrust: javax.net.ssl.X509TrustManager? = null,
 )
 
 /** A source as paired: its key, kind and what it gives from the handshake, the id the kit gave it, its stream and folders. */
@@ -77,6 +79,9 @@ class Kit(private val options: Options, private val report: Report) {
     private val standIn = StandIn(eventsToken)
     private var couchdog: StandIn.Started? = null
 
+    /** Its events are read by Couchdog, not sent (§7, revision 6): its handshake says `events: read`. */
+    private var read = false
+
     /** The `SourceId`s of the sources that give a stream, which have no imports to catch up (§6.1, §7). */
     @Volatile private var streamSources = emptySet<String>()
 
@@ -93,7 +98,7 @@ class Kit(private val options: Options, private val report: Report) {
             couchdog = startStandIn()
             val paired = pair(handshake)
             for (source in paired) Reads(wire, token!!, source, options, report, revision).run()
-            Events(wire, token!!, paired, standIn, couchdog!!.address, options, report).run()
+            if (read) ReadEvents(wire, token!!, paired, standIn, options, report).run() else Events(wire, token!!, paired, standIn, couchdog!!.address, options, report).run()
             Actions(wire, token!!, paired, options, report, revision).run()
             // Last before its tokens: with --may-update, the connector restarts.
             Updates(wire, token!!, handshake.string("update"), handshake.string("instance")!!, options, report, revision).run()
@@ -116,7 +121,15 @@ class Kit(private val options: Options, private val report: Report) {
     /** The connector's certificate (over HTTPS) and its handshake (§2, §3). */
     private fun meet(): JsonObject {
         report.section("Transport (§5)")
-        val pinned = if (address.startsWith("https://")) {
+        val publicTrust = options.publicTrust ?: systemTrust()
+        val byName = address.startsWith("https://") && report.check("transport.by-name", "§5", "Its certificate is valid for its name, so it's checked by that name, with nothing pinned (revision 6)") {
+            val host = URI(address).host.removeSurrounding("[", "]")
+            if (isIpAddress(host)) skip("$host is an IP address: its certificate is pinned, after its check (§5)")
+            if (!validForName(address, publicTrust)) skip("its certificate isn't one a public certificate authority issued for $host: it's pinned, after its check (§5)")
+            report.note("Checked by its name, as the web is: nothing is pinned, and no check is asked for")
+            true
+        } == true
+        val pinned = if (address.startsWith("https://") && !byName) {
             report.check("transport.certificate", "§5", "Its certificate's check is the one the connector shows") {
                 val der = certificateAt(address)
                 val check = certificateCheck(der)
@@ -134,7 +147,7 @@ class Kit(private val options: Options, private val report: Report) {
             report.note("Plain HTTP: allowed on the same machine, the containers' own network or a tailnet; across a LAN, HTTPS (§5)")
             null
         }
-        wire = Wire(address, pinned)
+        wire = Wire(address, pinned, if (byName) publicTrust else null)
 
         report.section("Handshake (§2, §3)")
         val handshake = report.check("handshake.answers", "§2", "GET /couchdog/source answers the handshake, with no token") {
@@ -171,6 +184,15 @@ class Kit(private val options: Options, private val report: Report) {
             report.check("handshake.pairing", "§3, §5", "It says where its pairing page is, and it's written to revision 5 or later") {
                 expect(majors.second >= 5) { "it's written to revision ${majors.second}, and pairing comes in revision 5: a sender sends only what its revision defines (§1, §3)" }
             }
+        }
+        handshake.string("events")?.let { events ->
+            report.check("handshake.events", "§3, §7", "It says how its events are delivered ($events), and it's written to revision 6 or later") {
+                expect(majors.second >= 6) { "it's written to revision ${majors.second}, and events comes in revision 6: a sender sends only what its revision defines (§1, §3)" }
+                expect(events != "read" || !address.startsWith("https://") || byName) {
+                    "its events are read, and its certificate isn't checked by its name: Couchdog never pins a connector whose events are read, and pairs with one at https only when checked by its name (§5)"
+                }
+            }
+            read = events == "read"
         }
         report.check("handshake.stable", "§2", "Asked again, it's the same instance with the same sources") {
             val again = validObject(wire.call("GET", "/couchdog/source", timeouts.read), "handshake.json")
@@ -209,6 +231,7 @@ class Kit(private val options: Options, private val report: Report) {
                 put("address", at)
                 couchdog.certificate?.let { put("certificate", it) }
             }
+            put("revision", REVISION)
             put("eventsToken", eventsToken)
             putJsonArray("sources") {
                 keys.forEach { key -> add(buildJsonObject { put("key", key); put("sourceId", sourceIdOf(key)) }) }
@@ -238,6 +261,7 @@ class Kit(private val options: Options, private val report: Report) {
         var pairedElsewhere = false
         report.check("pairing.events-host", "§5", "A Couchdog address on another host than the request came from is refused, without using the code up") {
             if (revision < 5) skip("it's written to revision $revision, and events going back only to the address a pairing came from is revision 5's")
+            if (read) skip("its events are read, so it takes a pairing from any address (§5, revision 6)")
             // 192.0.2.1 is documentation's address (RFC 5737): never this machine's, nor any Couchdog's.
             val own = URI(couchdog.address)
             val elsewhere = URI(own.scheme, null, "192.0.2.1", own.port, own.path, null, null).toString()
@@ -333,7 +357,7 @@ class Kit(private val options: Options, private val report: Report) {
             fun at(host: String) = URI("${if (https) "https" else "http"}://$host:$port${pairing.string("page")}")
             val host = own.host.removeSurrounding("[", "]")
             val from = InetAddress.getByName(localAddressToward(host))
-            if (!isPrivate(from)) skip("the kit reaches it from ${from.hostAddress}, not a private network or a tailnet, so it isn't where the household would open ${at(own.host)}")
+            if (!isPrivate(from) && !read) skip("the kit reaches it from ${from.hostAddress}, not a private network or a tailnet, so it isn't where the household would open ${at(own.host)}")
 
             fun shows(start: URI) {
                 var page = start
@@ -350,8 +374,14 @@ class Kit(private val options: Options, private val report: Report) {
                     fetched.status == 403 -> fail("$fetched: a page behind a sign-in asks for it by a redirect or 401; a 403 refuses the household the code (§5)")
                     fetched.status != 200 -> fail("$fetched: its pairing page is where the handshake says (§5)")
                 }
-                expect(showsCode(fetched.bytes.toString(Charsets.UTF_8), code)) {
-                    "$page doesn't show the code $code as text, and it's the one the connector shows now: shown only by a script, or only to its own machine? (§5)"
+                val html = fetched.bytes.toString(Charsets.UTF_8)
+                // Its events read, it may give each visitor a code of their own (§5, revision 6): any code will do.
+                if (read) {
+                    expect(showsAnyCode(html)) { "$page doesn't show a code as text: shown only by a script? (§5)" }
+                } else {
+                    expect(showsCode(html, code)) {
+                        "$page doesn't show the code $code as text, and it's the one the connector shows now: shown only by a script, or only to its own machine? (§5)"
+                    }
                 }
             }
             shows(at(own.host))
@@ -387,7 +417,14 @@ class Kit(private val options: Options, private val report: Report) {
                 val imports = wire.call("GET", root + "imports", timeouts.read, query, token)
                 // A stream source brings nothing into the library: its imports are unsupported, and there are none to catch up.
                 val none = sourceId in streamSources && imports.status == ERROR_STATUS.getValue("unsupported")
-                return StandIn.CatchUp.Gone(if (imports.ok || none) null else "after events answered gone, imports since $since${until?.let { " until $it" } ?: ""} answered $imports")
+                val problem = when {
+                    // From revision 6, a gone names the first event the stream still keeps (§7).
+                    revision >= 6 && (page.json as? JsonObject)?.long("from") == null ->
+                        "GET events after $from answered gone without from, the first event it still keeps: from revision 6 a gone names it (§7)"
+                    imports.ok || none -> null
+                    else -> "after events answered gone, imports since $since${until?.let { " until $it" } ?: ""} answered $imports"
+                }
+                return StandIn.CatchUp.Gone(problem)
             }
             val json = page.json as? JsonObject ?: return StandIn.CatchUp.Failed("catching up after $after: $page")
             val got = json.objects("events")
@@ -428,7 +465,7 @@ class Kit(private val options: Options, private val report: Report) {
 
     companion object {
         /** The revision of the spec this kit checks (§3). */
-        const val REVISION = 5
+        const val REVISION = 6
 
         /** How many redirects that keep its pairing page the kit follows (a slash added, http to https). */
         private const val MAX_PAGE_HOPS = 3
@@ -461,6 +498,9 @@ class Kit(private val options: Options, private val report: Report) {
             "a pairing naming only some of its sources, answered for those alone (the kit names them all, and checks it's answered for exactly those) (§5)",
             "adopting a stream source's id from the same Couchdog instance (§5)",
             "a pairing page from another machine than the kit's (it reads it from this machine's own addresses); what it shows once signed in; that it says the code changes every 10 minutes and, over HTTPS, shows the certificate's check (§5)",
+            "a connector open to anyone: each visitor's code of their own, its limits per address, and pairings never used being forgotten; that it serves every Couchdog it's paired with the same and keeps each pairing's state apart, has only stream sources, never updates itself at a Couchdog's asking, refuses a pairing without revision 6, and never ends a pairing for another naming the same instance (§5)",
+            "a connector never sending events on a pairing made to be read, and one that changes its events keeping each pairing as it was made (§7)",
+            "a pairing checked by its name staying so, and one pinned staying pinned; a connector checked by its name refusing a pairing without revision 6 (§5)",
             "events sent to the address checked at pairing, never the name looked up again; a connector behind its own proxy judging where a pairing came from; the addresses its settings allow (§5)",
             "a connector's update: tries again after a network failure at most an hour apart, a download that isn't what its release says as a problem, the update it switches to being the one it said was ready and still its newest, a new version that doesn't start well gone back from and not tried again, and a blocked connector never asked (§9); POST /couchdog/v1/update only with --may-update",
         )
@@ -474,13 +514,19 @@ class CannotRun(message: String) : Stop(message)
  * script or style holds doesn't count; no part of a longer number.
  */
 internal fun showsCode(html: String, code: String): Boolean {
-    val text = html
-        .replace(Regex("(?is)<(script|style)\\b.*?</\\1\\s*>"), " ")
-        .replace(Regex("<[^>]*>"), "")
-        .replace(Regex("&(?:nbsp|#160|#x[aA]0|#8239|#x202[fF]|#8201|#x2009|thinsp);"), " ")
     val spaced = code.toList().joinToString("[\\s\\p{Z}]*") { Regex.escape("$it") }
-    return Regex("(?<!\\d)$spaced(?!\\d)").containsMatchIn(text)
+    return Regex("(?<!\\d)$spaced(?!\\d)").containsMatchIn(pageText(html))
 }
+
+/** Whether a pairing page's [html] shows some 6-digit code as text, as [showsCode] reads it. */
+internal fun showsAnyCode(html: String): Boolean =
+    Regex("(?<!\\d)\\d(?:[\\s\\p{Z}]*\\d){5}(?!\\d)").containsMatchIn(pageText(html))
+
+/** A page's text as a person reads it: no tags, nothing a script or style holds, its spaces' entities as spaces. */
+private fun pageText(html: String) = html
+    .replace(Regex("(?is)<(script|style)\\b.*?</\\1\\s*>"), " ")
+    .replace(Regex("<[^>]*>"), "")
+    .replace(Regex("&(?:nbsp|#160|#x[aA]0|#8239|#x202[fF]|#8201|#x2009|thinsp);"), " ")
 
 /**
  * Whether [address] is where the household reaches a connector from (§5): this machine, a private network (RFC 1918,

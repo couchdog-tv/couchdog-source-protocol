@@ -122,7 +122,9 @@ types = {
                                 "not_found", "cannot", "idempotency_conflict", "in_progress", "cannot_adopt",
                                 "path_mismatch", "unknown_stream", "gone", "code_expired", "too_many",
                                 "unsupported", "not_ready", "play_limit", "not_in_region"),
-                  "said": S1}, ["error"]),
+                  "said": S1,
+                  # With gone, from GET events (revision 6, SPEC §7): the first event the stream still keeps.
+                  "from": SEQ}, ["error"]),
 }
 
 handshake = obj({
@@ -141,6 +143,8 @@ handshake = obj({
     "pairing": obj({"page": {"type": "string", "pattern": r"^/([!-.0-\[\]-~][!-\[\]-~]*)?$"},
                     "port": {"type": "integer", "minimum": 1, "maximum": 65535},
                     "tls": B, "said": S1}, ["page", "said"]),
+    # How its events are delivered (revision 6, SPEC §7): sent to Couchdog, or read by it. Absent, sent.
+    "events": enum("send", "read"),
 }, ["protocol", "revision", "instance", "name", "sources"]) | {
     # Required from revision 5 on (SPEC §2).
     "if": {"properties": {"revision": {"minimum": 5}}, "required": ["revision"]},
@@ -155,6 +159,8 @@ pairing = {
                                          "description": "SHA-256 of Couchdog's certificate, when its address is HTTPS"}},
                         ["instance", "address"]),
         "eventsToken": TOKEN,
+        # Couchdog's own revision, from 6 (SPEC §3): an open connector takes no pairing without it.
+        "revision": {"type": "integer", "minimum": 6},
         "sources": arr(obj({"key": KEY, "sourceId": KEY, "adopt": B}, ["key", "sourceId"]), minItems=1),
         "space": obj({"kind": enum("library", "media_server"), "roots": arr(S1, minItems=1)}, ["kind", "roots"]),
     }, ["code", "couchdog", "eventsToken", "sources", "space"]) | {

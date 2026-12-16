@@ -1,7 +1,8 @@
 # Couchdog source protocol, version 1 (draft)
 
 A **source** brings titles (shows, films) to a household running Couchdog. Couchdog calls the source to read what it
-keeps and to ask it for things; the source sends Couchdog events when something changes. Couchdog never asks which
+keeps and to ask it for things; when something changes, the source has an event for Couchdog, which it sends or
+Couchdog reads (§7). Couchdog never asks which
 program a source is: it goes by what the source says it can do.
 
 Words: **Couchdog** is the household's server. A **connector** is one program at one address, holding one or more
@@ -17,8 +18,8 @@ Words: **Couchdog** is the household's server. A **connector** is one program at
   A reader takes a value it doesn't recognise as unknown, never as an error: an unknown `piece` is ignored, an unknown
   download `state` reads as "can't say", an unknown health `state` reads as `problems`, keeping its `said` (§8), an
   unknown `error` is read by its HTTP status (§6.6). A source whose `kind`,
-  `speed` or `gives` Couchdog doesn't recognise isn't used, and Couchdog says so in its health ("needs a newer
-  Couchdog").
+  `speed` or `gives` Couchdog doesn't recognise, or a connector whose `events` it doesn't, isn't used, and Couchdog
+  says so in its health ("needs a newer Couchdog").
 - **Times** are RFC 3339 in UTC, with an upper case `T` and `Z` (`2026-12-13T20:15:00Z`; fractions of a second
   allowed). **Dates** (a release, an air date) are `YYYY-MM-DD`. In a query string, a time is percent-encoded like any
   value. **Sizes** are bytes.
@@ -54,6 +55,9 @@ a connector is recognised on the network. It says nothing secret. Answer: `hands
   shown again once entered.
 - `pairing` (revision 5, required from it on) says where the pairing code is: the connector's pairing page, and a
   sentence on how to get it (§5).
+- `events` (revision 6) says how its events are delivered (§7): `send`, it sends them to Couchdog, or `read`, Couchdog
+  reads them from it. Absent, it's `send`. It's the connector's as a whole, as it runs: one that can do both (sending
+  at home, read where it's on the internet) says which it does there, as its own settings say.
 
 ## 3. Versions and revisions
 
@@ -78,6 +82,15 @@ a connector is recognised on the network. It says nothing secret. Answer: `hands
   shows the code to the household, and events going back only to the address a pairing came from. That rule applies
   to new pairings: one made before keeps its address. A Couchdog of any revision meets it, and names the address its
   request comes from, or one the connector's settings allow (§5).
+- **Revision 6** adds connectors whose events Couchdog reads (§7): the handshake's `events`; a connector whose events
+  are read taking a pairing from any address, and giving each visitor to its page a code of their own (§5); `after`
+  as what Couchdog has taken; a `gone` naming the first event still kept (§7); and a connector at a public name,
+  checked by that name with nothing pinned (§5); and Couchdog's `revision` in its pairing request. A Couchdog before
+  revision 6 sends none, so a connector open to anyone (§5) refuses its pairing: it would pin a certificate that is
+  renewed, and expect events that are never sent; so does a connector checked by its name (§5), for the first reason. A
+  connector whose events are read, whose page is only the household's and that isn't checked by its name may still
+  pair with one, which gets its events by catching up, as for any connector (§7): as it starts,
+  and when health's `eventsSent` says it's behind.
 - **Older Couchdogs**: a Couchdog names in its pairing request only the sources it will use, and the connector answers
   only those (§5). A revision-1 Couchdog never names a stream source (a `gives` it doesn't know isn't used, §1), so it
   never sees `"roots": []`.
@@ -136,16 +149,29 @@ the connector is paired. The conformance kit checks none of this: it's given the
   sign-in when what the page holds needs one. It's never shown only on the connector's own machine. It shows the code
   that's good now, and says it changes every 10 minutes; over HTTPS, the certificate's check too (step 1). It works in
   a phone's browser.
+- **A connector whose events are read** (§7, revision 6) may show its page to anyone, from anywhere, when it gives
+  each visitor a code of their own (below): it is then **open to anyone**, and pairing with it gets only what it serves
+  every Couchdog it's paired with. So an open connector:
+  - has only stream sources (`gives: stream`, §6.7), whose pieces only read (`reads_ahead`): no source of its brings
+    anything into a library, and every call that would change what it holds is `unsupported`;
+  - never updates itself at a Couchdog's asking: its handshake's `update` is absent or `reports`, and
+    `POST /couchdog/v1/update` is never `202` (§9);
+  - keeps each pairing's own state apart: its token, its streams, their events and test events, and whatever it
+    counts for it are that pairing's alone, and no call made with one pairing's token reads or changes another's;
+  - takes only a pairing request whose `revision` is 6 or later (`bad_request` otherwise, saying it needs a newer
+    Couchdog).
 - **So it can be checked**: the code is in the page as text (tags and spaces may stand between its digits), not only
   drawn by a script. A page behind a sign-in asks for it by redirecting to the sign-in or answering `401`, never with a
   `200` that shows something else, or a `403`, which reads as the page refusing.
 
 1. **The connector shows a code**: 6 digits, valid for 10 minutes, used once, in its log and on its pairing page. Where
-   it's reached over HTTPS it also shows its certificate's **check**: the first 8 characters of the SHA-256 of its
+   it's reached over HTTPS with a certificate of its own (not one checked by its name, below) it also shows its
+   certificate's **check**: the first 8 characters of the SHA-256 of its
    certificate (DER-encoded), in base32 (RFC 4648's alphabet, upper case, no padding). Its SHA-256 starting
    `e3b0c44298…`, the check is `4OYMIQUY`.
-2. **Someone enters the code in Couchdog**, with the connector's address. Over HTTPS, Couchdog shows the check of the
-   certificate it sees and asks them to confirm it's the one the connector shows. Then Couchdog calls `POST
+2. **Someone enters the code in Couchdog**, with the connector's address. Over HTTPS, unless it checks the connector
+   by its name (Transport, below), Couchdog shows the check of the certificate it sees and asks them to confirm it's
+   the one the connector shows. Then Couchdog calls `POST
    /couchdog/pair` on the connector (`pairing.json#/$defs/Request`).
 3. **The connector answers** (`pairing.json#/$defs/Answer`) with the token Couchdog calls it with, for each source
    its event **stream** id and its root folders, and `pairedAt`, its own time at pairing, which Couchdog keeps (§7).
@@ -161,6 +187,11 @@ Rules:
   10 minutes (an answer that was lost) gets the same answer again. A request refused for anything but its code
   (`bad_request`, `unknown_source`, `cannot_adopt`, `path_mismatch`) neither uses the code nor counts against it, so
   it can be corrected and sent again.
+- **Each visitor's own code** (revision 6), on the page of a connector whose events are read, open to anyone (above):
+  each visit gets a code of its own, valid for 10 minutes and used once, as above. A wrong code is no one code's, so
+  it counts against the address it came from: past 20 in an hour from one address, that address is answered
+  `too_many`. The connector limits how many codes it gives one address and how many it holds at once, and forgets a
+  pairing that never calls it, with numbers of its own.
 - **Events go back only to the Couchdog that paired** (revision 5). Checked before the code, so a refusal neither uses
   it nor counts against it (`bad_request`, which says what was named, where the request came from, and the setting
   below):
@@ -180,8 +211,13 @@ Rules:
   - This is what makes showing the code on the home network safe: a pretend Couchdog that pairs can't send the
     connector's events anywhere but to itself, and gets only what the connector would serve any Couchdog it's paired
     with.
+  - **A connector whose events are read** (§7, revision 6) never calls Couchdog, so it skips this check and takes a
+    pairing from any address: from behind a router, a request comes from the router's public address.
 - **Pairing again**: a pairing from a Couchdog `instance` the connector is already paired with replaces the old one:
-  old tokens and streams end. New streams start (§7).
+  old tokens and streams end. New streams start (§7). **An open connector never ends a pairing for another**: an
+  `instance` isn't secret (every connector a Couchdog pairs with learns it), so a pairing naming one it already has is
+  a pairing of its own beside the old one, which goes once it's unused (above). A stream source accepts `adopt` from
+  it as from the same `instance` pairing again.
 - **Sources**: the request names at least one of the connector's sources, the ones Couchdog will use; it can leave
   some out. The connector answers for the sources named, and no others. A key the connector doesn't have is
   `unknown_source`.
@@ -202,8 +238,21 @@ Rules:
   one.
 - **Transport**: on the same machine, the containers' own network or a tailnet, plain HTTP is allowed. Across a LAN,
   HTTPS: each side keeps the other's certificate from pairing and refuses any other. A pinned certificate is matched by
-  its SHA-256 alone, never by the name it was made for or who signed it (each side's is its own, self-signed). Nothing
-  in this protocol is meant to be reachable from the internet.
+  its SHA-256 alone, never by the name it was made for or who signed it (each side's is its own, self-signed). Only a
+  connector whose events are read is meant to be reachable from the internet (below); Couchdog never is.
+- **Checked by its name** (revision 6): a connector at an `https` address with a domain name
+  (`https://archive.example.com`), whose certificate is valid for that name by the public certificate authorities
+  Couchdog trusts, is checked as the web is, by its name, and nothing is pinned, so its certificate can be renewed.
+  Couchdog asks nobody to confirm a check for it, and the connector's page shows none. Such a connector takes only a
+  pairing request whose `revision` is 6 or later (`bad_request` otherwise, saying it needs a newer Couchdog): a
+  Couchdog before revision 6 would pin its certificate, and lose it at the certificate's next renewal. A pairing keeps the way it was
+  checked: a connector checked by its name at pairing is always checked by its name, and one whose certificate was
+  pinned is always pinned. An address that's an IP address, or plain HTTP, is never checked by name.
+  - **A name whose certificate isn't valid for it** is checked as a certificate of its own: Couchdog shows the check
+    of the one it sees, and says to pair only if the connector's page shows the same check. A page that shows no check
+    is one checked by its name, so someone else's certificate is in the way: they don't pair.
+  - **A connector whose events are read** (§7) is reached at its name or not at all: Couchdog never pins one, and pairs
+    with one at `https` only when it's checked by its name.
 - **Unpairing**: Couchdog calls `DELETE /couchdog/pair` with the pairing's token, and the connector forgets the
   tokens and streams, answering `204`; that token is `unauthorized` from then on. Unpaired on the connector's side (its
   own page), it does the same; Couchdog learns it from a `401` and says so in the source's health.
@@ -410,9 +459,17 @@ if it can look titles up, `finds_titles`; it never lists one of the library's (`
 
 ## 7. Events from a source to Couchdog
 
-Each source of a pairing has its own **stream** (its id from pairing). Events go to `POST
-/couchdog/v1/sources/{sourceId}/events` on Couchdog, with the pairing's events token: `EventBatch`, `{stream, events}`,
-at most 100 events in the order they happened. Answer: `EventAnswer`, `{taken}`.
+Each source of a pairing has its own **stream** (its id from pairing). How events are delivered is the connector's
+handshake's `events` (§2): **sent**, the connector sending them to Couchdog (absent, and before revision 6, always),
+or **read** (revision 6), Couchdog reading them from the connector (below). Either way they're the same events,
+numbered and kept the same. **How a pairing's events are delivered is the pairing's**, from the handshake it was
+made after, on both sides: a connector never sends events on a pairing made to be read, whose address was never
+checked (§5), and Couchdog answers events sent on one `unknown_stream`. A connector that changes its `events` keeps
+each pairing as it was made; a Couchdog that finds a paired connector's `events` changed stops using its sources, and
+says they need pairing again.
+
+**Sent.** Events go to `POST /couchdog/v1/sources/{sourceId}/events` on Couchdog, with the pairing's events token:
+`EventBatch`, `{stream, events}`, at most 100 events in the order they happened. Answer: `EventAnswer`, `{taken}`.
 
 - **Sequence numbers** start at 1 in each stream and rise by one per event, never reused.
 - **`taken` is the last number Couchdog has taken in that stream, with none missing before it** other than events the
@@ -433,8 +490,9 @@ at most 100 events in the order they happened. Answer: `EventAnswer`, `{taken}`.
     Couchdog reads its titles, and a show's episodes, again instead, which is also how a lost `playable_changed` is
     made good.
   - Then, if it's still short of the batch (`gone`, or events that stopped short without it), it takes the stream from
-    the batch's first number (`taken` becomes that number less one), and says in the source's health that events
-    were lost.
+    the batch's first number (`taken` becomes that number less one). For a source that brings files into the library,
+    it says in the source's health that events were lost; a stream source's were made good by reading its titles
+    again.
 
   Only imports are caught up across such a gap: anything else in it (files gone, renamed or replaced, a download
   stuck) is lost, as with a new stream. So a gap never stops a stream for good.
@@ -451,10 +509,28 @@ at most 100 events in the order they happened. Answer: `EventAnswer`, `{taken}`.
   `too_many` past 30 an hour.
 - **A source keeps each stream's events for 7 days**, readable with `GET events?stream=&after=` in pages (`EventPage`,
   at most 100, with `next`). Couchdog reads it as it starts and whenever it finds itself behind (health's
-  `eventsSent`, §8). Asked for numbers older than it keeps: `gone`.
+  `eventsSent`, §8). Asked for numbers older than it keeps: `gone`, which from revision 6 names in `from` the first
+  number it still keeps (`{"error": "gone", "from": 212}`), or, keeping none, the number its next event will have.
 - **A new stream** (a new pairing, an adopted id, a connector that lost its data) starts at 1. Couchdog catches up
   what fell between with `GET imports?since=` from its last event in the old stream, or from when the pairing
   started, and does the same after a `gone`; for a stream source, it reads its titles, and a show's episodes, again.
+
+**Read** (revision 6). The connector sends nothing; it never calls Couchdog, and the pairing's events token, sent in
+the request all the same, goes unused.
+
+- **Couchdog reads each stream** with `GET events?stream=&after=<taken>` as it starts, and then at least every 2
+  minutes while it runs, a page after another until there's no `next`. It takes what it reads as it would a batch: in
+  order from `taken + 1`, skipping at or below `taken`, an event it can't read taken and skipped.
+- **`after` is what Couchdog has taken.** The connector may mark everything up to it as taken. It keeps its events 7
+  days all the same: a Couchdog back from a backup reads from a lower `after`.
+- **Events it no longer keeps** (Couchdog was away more than 7 days, or came back from a backup): answered `gone`,
+  Couchdog reads from `from` (`after=<from - 1>`), catches up as for a batch past `taken + 1` (above) until the `at`
+  of the first event that read gives (with none, until now), and takes the stream from there (`taken` becomes
+  `from - 1`). A `gone` without a `from` past `taken + 1` (a connector before revision 6, or a mistake) is made good the
+  same way from health's `eventsSent` (§8): caught up until now, the stream taken from there.
+- **A test event** (`POST events/test`) is written as for any connector, and Couchdog finds it in its next read.
+- **When Couchdog can't read a source's events** (no answer, its token refused, an error) for 15 minutes, it says so
+  in the source's health.
 
 Events (`events.json#/$defs/Event`), each `{seq, at, type, ...}`:
 
@@ -480,7 +556,8 @@ the password"), `cannot_tell`, or from revision 2 `needs_setup`: it works, but c
 gives it something (an account, a key), with `said` saying what in plain words. A reader that doesn't know
 `needs_setup` takes it as `problems`. A source that `cannot_tell` may still serve titles and plays (§6.7) from what it last
 read. `reachesCouchdog` is false when its events can't be delivered (Couchdog not answering,
-or refusing its token). `eventsSent` is the last number it has written in each of its streams, by stream id, so
+or refusing its token). A connector whose events are read (§7) sends `true`, as no delivery of its can fail, and
+Couchdog doesn't go by it for such a pairing. `eventsSent` is the last number it has written in each of its streams, by stream id, so
 Couchdog can tell when events are waiting. Couchdog adds "not answering" itself when a source doesn't answer within
 5 s.
 

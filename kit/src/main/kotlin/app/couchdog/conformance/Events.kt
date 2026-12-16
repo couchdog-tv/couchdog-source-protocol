@@ -97,23 +97,7 @@ internal class Events(
         }
     }
 
-    /** What asking for test events got: how many were answered as written, and what was wrong. */
-    private class Asked(val written: Int, val problems: List<String>)
-
-    private fun askForTests(source: Paired): Asked {
-        var written = 0
-        val problems = mutableListOf<String>()
-        repeat(TESTS) {
-            try {
-                val answer = wire.call("POST", root(source) + "events/test", timeouts.action, token = token, headers = mapOf("Idempotency-Key" to "kit-test-${java.util.UUID.randomUUID()}"))
-                val shape = if (answer.ok) Schemas.problems(answer.text, "types.json#/\$defs/Said") else listOf("not a success")
-                if (shape.isEmpty()) written++ else problems += "$answer, not a Said: ${shape.joinToString("; ")}"
-            } catch (e: Unanswered) {
-                problems += e.message.orEmpty()
-            }
-        }
-        return Asked(written, problems)
-    }
+    private fun askForTests(source: Paired) = askForTests(wire, token, source, timeouts)
 
     /**
      * Each `imported` event it sent, and the same import's entry in `GET imports`, carry the identical `at` (spec §6.1,
@@ -234,28 +218,126 @@ internal class Events(
         }
     }
 
-    private fun root(source: Paired) = "/couchdog/v1/sources/${source.sourceId}/"
+    private fun root(source: Paired) = root(source.sourceId)
 
     private companion object {
-        const val EVENTS_PAGE = 100
         const val KEPT_DAYS = 7L
         const val SHOWN = 5
 
         fun millis(at: String?): Instant? = at?.let { runCatching { Instant.parse(it).truncatedTo(java.time.temporal.ChronoUnit.MILLIS) }.getOrNull() }
+    }
+}
 
-        /** Test events asked for on each stream: more than one, so a batch can be taken in part. */
-        const val TESTS = 3
-        const val MAX_PAGES = 10_000
-        const val POLL_MS = 100L
+/**
+ * The events part of a run against a connector whose events are read (spec §7, revision 6): it sends nothing to the
+ * [standIn], and Couchdog reads each stream with `GET events`, `after` being what it has taken; its health says it
+ * reaches Couchdog, as no delivery of its can fail (§8).
+ */
+internal class ReadEvents(
+    private val wire: Wire,
+    private val token: String,
+    private val sources: List<Paired>,
+    private val standIn: StandIn,
+    private val options: Options,
+    private val report: Report,
+) {
+    private val timeouts = options.timeouts
 
-        /** Polls [done] until it's true or [within] passes; whether it came true. */
-        fun waitUntil(within: Duration, done: () -> Boolean): Boolean {
-            val end = Instant.now().plus(within.toJavaDuration())
-            while (true) {
-                if (done()) return true
-                if (Instant.now().isAfter(end)) return false
-                Thread.sleep(POLL_MS)
+    fun run() {
+        report.section("Events (§7), read from the connector")
+        val asked = sources.associateWith { askForTests(wire, token, it, timeouts) }
+        // Long enough that a connector sending them after all would have, within a minute of writing them (§7).
+        Thread.sleep(timeouts.retry.inWholeMilliseconds)
+        report.check("events.not-sent", "§7", "It sends Couchdog no events: they're read from it") {
+            val sent = standIn.read { sources.associateWith { standIn.log(it.stream).batches.size }.filterValues { it > 0 } }
+            expect(sent.isEmpty()) { "its handshake says its events are read, and it sent ${sent.entries.joinToString { "${it.value} batches on ${it.key.stream}" }} to Couchdog (§7)" }
+            standIn.read { standIn.strays.toList() }.forEach { expect(false) { it } }
+            val noise = standIn.read { standIn.noise }
+            expect(noise == 0) { "$noise batches came to Couchdog with a token it never gave out: its events are read, so it sends none (§7)" }
+        }
+        for (source in sources) {
+            val read = report.check("${source.key}.events.read", "§7", "GET events from the start gives its events in order, a page at a time, its test events among them") {
+                asked.getValue(source).problems.forEach { expect(false) { it } }
+                val events = readFrom(source, 0)
+                events.zipWithNext().firstOrNull { (a, b) -> b.long("seq") != a.long("seq")!! + 1 }?.let { (a, b) ->
+                    fail("event ${b.long("seq")} came after ${a.long("seq")}: a stream rises by one (§7)")
+                }
+                events.firstOrNull()?.long("seq")?.let { expect(it == 1L) { "a new stream starts at 1, and this one's first event is $it" } }
+                val tests = events.count { it.string("type") == "test" }
+                expect(tests >= asked.getValue(source).written) { "${asked.getValue(source).written} test events were asked for, and $tests are in its events" }
+                events.lastOrNull()?.long("seq") ?: 0L
+            }
+            report.check("${source.key}.events.after", "§7", "Read after what was taken, it gives only what's newer") {
+                val last = read ?: skip("its events couldn't be read")
+                readFrom(source, last).firstOrNull()?.long("seq")?.let { expect(it == last + 1) { "after=$last started at $it" } }
+            }
+            report.check("${source.key}.events.health", "§7, §8", "Its health says reachesCouchdog: true, and eventsSent is the last event read") {
+                val last = read ?: skip("its events couldn't be read")
+                val health = validObject(wire.call("GET", root(source.sourceId) + "health", timeouts.health, token = token), "calls.json#/\$defs/Health")
+                expect(health["reachesCouchdog"]?.toString() == "true") { "reachesCouchdog is ${health["reachesCouchdog"] ?: "absent, read as false"}: a connector whose events are read sends true, as no delivery of its can fail (§8)" }
+                val sent = health.obj("eventsSent")?.long(source.stream)
+                // Something it wrote since the read is read now, as Couchdog's next read would.
+                val now = if (sent != null && sent > last) last + readFrom(source, last).size else last
+                expect(sent == now) { "eventsSent says ${sent ?: "nothing for ${source.stream}"}, and its events read up to $now" }
             }
         }
+    }
+
+    /** Its events after [after], every page, as Couchdog reads them. */
+    private fun Checking.readFrom(source: Paired, after: Long): List<JsonObject> {
+        val read = mutableListOf<JsonObject>()
+        var from = after
+        repeat(MAX_PAGES) {
+            val page = validObject(
+                wire.call("GET", root(source.sourceId) + "events", timeouts.read, listOf("stream" to source.stream, "after" to "$from"), token),
+                "calls.json#/\$defs/EventPage",
+            )
+            val events = page.objects("events")
+            if (events.size > EVENTS_PAGE) fail("a page of ${events.size} events: at most $EVENTS_PAGE")
+            events.firstOrNull()?.long("seq")?.let { expect(it == from + 1) { "after=$from started at $it" } }
+            read += events
+            val next = page.long("next") ?: return read
+            if (next <= from) fail("next $next after $from")
+            from = next
+        }
+        fail("more than $MAX_PAGES pages")
+    }
+}
+
+private fun root(sourceId: String) = "/couchdog/v1/sources/$sourceId/"
+
+private const val EVENTS_PAGE = 100
+private const val MAX_PAGES = 10_000
+private const val POLL_MS = 100L
+
+/** Test events asked for on each stream: more than one, so a batch can be taken in part. */
+private const val TESTS = 3
+
+/** What asking for test events got: how many were answered as written, and what was wrong. */
+internal class Asked(val written: Int, val problems: List<String>)
+
+/** Asks [source] for [TESTS] test events (§7), each an action with a key of its own. */
+internal fun askForTests(wire: Wire, token: String, source: Paired, timeouts: Timeouts): Asked {
+    var written = 0
+    val problems = mutableListOf<String>()
+    repeat(TESTS) {
+        try {
+            val answer = wire.call("POST", root(source.sourceId) + "events/test", timeouts.action, token = token, headers = mapOf("Idempotency-Key" to "kit-test-${java.util.UUID.randomUUID()}"))
+            val shape = if (answer.ok) Schemas.problems(answer.text, "types.json#/\$defs/Said") else listOf("not a success")
+            if (shape.isEmpty()) written++ else problems += "$answer, not a Said: ${shape.joinToString("; ")}"
+        } catch (e: Unanswered) {
+            problems += e.message.orEmpty()
+        }
+    }
+    return Asked(written, problems)
+}
+
+/** Polls [done] until it's true or [within] passes; whether it came true. */
+internal fun waitUntil(within: Duration, done: () -> Boolean): Boolean {
+    val end = Instant.now().plus(within.toJavaDuration())
+    while (true) {
+        if (done()) return true
+        if (Instant.now().isAfter(end)) return false
+        Thread.sleep(POLL_MS)
     }
 }

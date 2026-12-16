@@ -42,6 +42,14 @@ answers as its form says (206 to a range of a file, the start of a playlist or m
 Its events go to a **stand-in Couchdog** the kit serves. It asks each source for test events (`POST events/test`),
 refuses its token for a while (health must say so, and the events must come again from 1), takes one batch only in
 part (the next must start just after it), then takes them as Couchdog does, and reads them back with `GET events`.
+A connector whose events are read (`events: read`, revision 6) must send none: the kit reads each stream with `GET
+events` from the start and after what it read, finds its test events there, and checks that its health says
+`reachesCouchdog: true` and the last event read. It takes a pairing from any address, so the kit doesn't try one
+from elsewhere, and its page may give each visitor a code of their own: the kit checks that the page shows a code,
+not the one it was given.
+
+**Over HTTPS**, a certificate valid for the connector's name by this machine's certificate authorities is checked by
+that name, with nothing pinned and no `--check` (revision 6); any other is pinned after its check.
 
 It needs Java 21 or later. Build it (`cd kit && ./gradlew shadowJar`, or take the `couchdog-conformance` artifact of
 this repository's CI), then, with the connector showing a pairing code:
@@ -50,7 +58,8 @@ this repository's CI), then, with the connector showing a pairing code:
 java -jar kit/build/libs/couchdog-conformance.jar --address http://localhost:8789 --code 123456
 ```
 
-- **Over HTTPS**, give the certificate check the connector shows (`--check ABCD2345`), or confirm it when asked.
+- **Over HTTPS** with a certificate of its own, give the certificate check the connector shows (`--check ABCD2345`), or
+  confirm it when asked; one checked by its name needs none.
 - **The code is used up** by the run; the connector shows a new one. The kit unpairs at the end, whatever happened.
 - **Folders**: Couchdog's roots are `/` unless given (`--roots /data/tv,/data/movies`, `--space media_server`).
 - **Actions**: by default the kit sends none that can change anything. It checks that every action needs an
