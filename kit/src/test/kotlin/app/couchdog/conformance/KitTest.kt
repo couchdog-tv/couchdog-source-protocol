@@ -449,6 +449,13 @@ class KitTest {
         assertEquals(listOf(Outcome.PASS), report.outcome("transport.certificate"))
     }
 
+    @Test
+    fun `a connector whose events are read, at https with a certificate of its own, fails`() {
+        val report = run(reader(), https = true, host = "localhost")
+        assertEquals(listOf(Outcome.SKIP), report.outcome("transport.by-name"))
+        assertEquals(listOf(Outcome.FAIL), report.outcome("handshake.events"))
+    }
+
     /** Trusts, as a certificate authority, the certificate [address] shows. */
     private fun trusting(address: String): javax.net.ssl.X509TrustManager {
         val der = certificateAt(address)

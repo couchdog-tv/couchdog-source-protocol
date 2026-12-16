@@ -87,8 +87,9 @@ a connector is recognised on the network. It says nothing secret. Answer: `hands
   as what Couchdog has taken; a `gone` naming the first event still kept (§7); and a connector at a public name,
   checked by that name with nothing pinned (§5); and Couchdog's `revision` in its pairing request. A Couchdog before
   revision 6 sends none, so a connector open to anyone (§5) refuses its pairing: it would pin a certificate that is
-  renewed, and expect events that are never sent. A connector whose events are read but whose page is only the
-  household's may still pair with one, which gets its events by catching up, as for any connector (§7): as it starts,
+  renewed, and expect events that are never sent; so does a connector checked by its name (§5), for the first reason. A
+  connector whose events are read, whose page is only the household's and that isn't checked by its name may still
+  pair with one, which gets its events by catching up, as for any connector (§7): as it starts,
   and when health's `eventsSent` says it's behind.
 - **Older Couchdogs**: a Couchdog names in its pairing request only the sources it will use, and the connector answers
   only those (§5). A revision-1 Couchdog never names a stream source (a `gives` it doesn't know isn't used, §1), so it
@@ -242,7 +243,9 @@ Rules:
 - **Checked by its name** (revision 6): a connector at an `https` address with a domain name
   (`https://archive.example.com`), whose certificate is valid for that name by the public certificate authorities
   Couchdog trusts, is checked as the web is, by its name, and nothing is pinned, so its certificate can be renewed.
-  Couchdog asks nobody to confirm a check for it, and the connector's page shows none. A pairing keeps the way it was
+  Couchdog asks nobody to confirm a check for it, and the connector's page shows none. Such a connector takes only a
+  pairing request whose `revision` is 6 or later (`bad_request` otherwise, saying it needs a newer Couchdog): a
+  Couchdog before revision 6 would pin its certificate, and lose it at the certificate's next renewal. A pairing keeps the way it was
   checked: a connector checked by its name at pairing is always checked by its name, and one whose certificate was
   pinned is always pinned. An address that's an IP address, or plain HTTP, is never checked by name.
   - **A name whose certificate isn't valid for it** is checked as a certificate of its own: Couchdog shows the check
