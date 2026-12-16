@@ -3,7 +3,7 @@ it (python3 scripts/build_schemas.py), and commit both."""
 import json
 import pathlib
 
-BASE = "https://github.com/jacobtabak/couchdog-source-protocol/schemas/v1"
+BASE = "https://github.com/couchdog-tv/couchdog-source-protocol/schemas/v1"
 OUT = pathlib.Path(__file__).resolve().parent.parent / "schemas"
 SCHEMA = "https://json-schema.org/draft/2020-12/schema"
 

@@ -14,7 +14,7 @@ import java.util.concurrent.ConcurrentHashMap
  * `scripts/check.py` does: what the spec's own examples are checked with is what a connector's answers are.
  */
 object Schemas {
-    private const val BASE = "https://github.com/jacobtabak/couchdog-source-protocol/schemas/v1/"
+    private const val BASE = "https://github.com/couchdog-tv/couchdog-source-protocol/schemas/v1/"
     private val mapper = ObjectMapper()
     private val factory = JsonSchemaFactory.getInstance(SpecVersion.VersionFlag.V202012) { builder ->
         builder.schemaMappers { it.mapPrefix(BASE, "classpath:schemas/") }

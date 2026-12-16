@@ -15,7 +15,7 @@ from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-BASE = "https://github.com/jacobtabak/couchdog-source-protocol/schemas/v1/"
+BASE = "https://github.com/couchdog-tv/couchdog-source-protocol/schemas/v1/"
 FORMATS = Draft202012Validator.FORMAT_CHECKER
 
 # Without rfc3339-validator and friends, jsonschema silently skips formats: refuse to run blind.
