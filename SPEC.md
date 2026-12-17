@@ -91,6 +91,10 @@ a connector is recognised on the network. It says nothing secret. Answer: `hands
   connector whose events are read, whose page is only the household's and that isn't checked by its name may still
   pair with one, which gets its events by catching up, as for any connector (§7): as it starts,
   and when health's `eventsSent` says it's behind.
+- **Revision 7** adds a download's queue items (§6.3): a status's `items`, each the `item` that `POST queue/{item}/fix`
+  and `POST downloads/control` take, so Couchdog can fix or pause one download it was told about by `downloads/status`.
+  A source written to revision 7 that lists `fixes_stuck` or `controls_downloads` gives them. A Couchdog before
+  revision 7 ignores them (§1).
 - **Older Couchdogs**: a Couchdog names in its pairing request only the sources it will use, and the connector answers
   only those (§5). A revision-1 Couchdog never names a stream source (a `gives` it doesn't know isn't used, §1), so it
   never sees `"roots": []`.
@@ -341,6 +345,21 @@ A source reports a download up to **`on_disk`**. Whether it's ready to watch (th
 Couchdog's to say, so no source sends `ready`. States: `searching`, `queued`, `downloading`, `importing`, `on_disk`,
 `gone` (no longer kept), `stopped` (kept, no longer wanted). A stuck download keeps its state and says why in
 `problem`.
+
+**Queue items** (revision 7). A status's `items` are what the source has in its queue for that download, each
+`{id, name?, episodes?, paused?, problem?}`: `id` is the queue item's own id (§4), the `item` of `POST queue/{item}/fix`,
+of `POST downloads/control` and of a `stuck` event (§7); `name` is the item's own name where it helps tell it apart (a
+release's name); `episodes` are the episodes it holds, as a `stuck` event names them (a show's download can be several
+items); `paused` says it was paused (`POST downloads/control`) and waits to be resumed; `problem` says why that item is
+stuck, where it is.
+- A source written to revision 7 or later that lists `fixes_stuck` or `controls_downloads` lists every queue item of a
+  status that has any (`queued`, `downloading`, `importing`, and a stuck download whatever its state). A status with
+  nothing in the queue (`searching`, `on_disk`, `gone`, `stopped`) has none. Another source may leave `items` out.
+- A status names each item once. One item can be in two statuses when it holds both (a season pack, asked for by two
+  refs); fixing or pausing it acts on it once.
+- `downloads/progress` answers the same items, moved on. An item gone from the queue since (finished, removed) is
+  `not_found` to `fix` and `control` (§6.4): Couchdog asks for the status again.
+- The status's own `problem` still says why the download is stuck; an item's `problem` says which item to fix.
 
 ### 6.4 Actions and idempotency
 

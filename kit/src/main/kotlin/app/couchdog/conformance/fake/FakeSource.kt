@@ -212,6 +212,9 @@ enum class Breakage(
     READ_SENDS("read-sends", "events.not-sent", "it says its events are read, and sends them too", reads = true),
     READ_UNREACHED("read-unreached", "events.health", "its events read, its health says reachesCouchdog: false", reads = true),
     READ_SKIPS_TESTS("read-skips-tests", "events.read", "its events read, events/test writes no event", reads = true),
+    ITEMS_MISSING("items-missing", "downloads.items", "a show's download lists no queue items, though the shows list fixes_stuck"),
+    ITEM_TWICE("item-twice", "downloads.items", "a status names the same queue item twice"),
+    ITEMS_REVISION_6("items-revision-6", "downloads.items", "its statuses list queue items, and it says revision 6"),
 }
 
 /**
@@ -227,7 +230,7 @@ class FakeSource(
     private val streams: Boolean = false,
     private val library: Boolean = true,
     /** The spec's revision it says it's written to: a later one than the kit knows is the kit's to say it can't judge. */
-    private val revision: Int = 6,
+    private val revision: Int = 7,
     /** Headers its plays carry beside the one their URLs need (a `Referer`, an API version). */
     private val playHeaders: Map<String, String> = emptyMap(),
     /** Whether its streamed shows have anything to play yet: without, every season's files is 0, which is honest (§6.7). */
@@ -377,7 +380,7 @@ class FakeSource(
     private val sources: Map<String, Source> = buildList {
         if (library) {
             add(Source(
-                "shows", "show", "Shows", listOf("downloads", "follows_tvdb", "chooses_episodes", "searches_again", "renames", "follows_future"), "/data/tv",
+                "shows", "show", "Shows", listOf("downloads", "follows_tvdb", "chooses_episodes", "searches_again", "renames", "follows_future", "fixes_stuck", "controls_downloads"), "/data/tv",
                 Data.shows(broken(Breakage.WRONG_KIND)),
             ))
             add(Source("films", "movie", "Films", listOf("downloads", "deletes", "changes_quality", "finds_titles"), "/data/movies", Data.films()))
@@ -792,15 +795,18 @@ class FakeSource(
             "<p>$shown</p><p>Enter it in Couchdog with this connector's address. It changes every 10 minutes.</p>"
     }
 
+    /** The revision its handshake says, which a breakage can put before what it does. */
+    private val says = when {
+        broken(Breakage.STREAM_REVISION_1) -> 1
+        broken(Breakage.UPDATE_REVISION_3) -> 3
+        broken(Breakage.PAIRING_REVISION_4) -> 4
+        broken(Breakage.EVENTS_REVISION_5) -> 5
+        broken(Breakage.ITEMS_REVISION_6) -> 6
+        else -> revision
+    }
+
     private fun handshake() = buildJsonObject {
         putJsonArray("protocol") { add(JsonPrimitive(1)) }
-        val says = when {
-            broken(Breakage.STREAM_REVISION_1) -> 1
-            broken(Breakage.UPDATE_REVISION_3) -> 3
-            broken(Breakage.PAIRING_REVISION_4) -> 4
-            broken(Breakage.EVENTS_REVISION_5) -> 5
-            else -> revision
-        }
         if (!broken(Breakage.HANDSHAKE_NO_REVISION)) put("revision", says)
         put("instance", instance)
         put("name", "Fake connector")
@@ -1374,6 +1380,14 @@ class FakeSource(
                 put("state", if (s.kind == "show") "downloading" else if (broken(Breakage.READY_STATE)) "ready" else "on_disk")
                 if (s.kind == "show") { put("sizeBytes", 2_000_000_000); put("leftBytes", 500_000_000); put("progress", 0.75) }
                 put("ids", t.getValue("ids"))
+                // Its queue items (revision 7, §6.3): two for each show downloading.
+                if ("fixes_stuck" in s.pieces && (says >= 7 || broken(Breakage.ITEMS_REVISION_6)) && !broken(Breakage.ITEMS_MISSING)) {
+                    val first = QUEUE_ITEMS + t.id * 2
+                    putJsonArray("items") {
+                        add(buildJsonObject { put("id", first); put("name", "${t.name} part 1") })
+                        add(buildJsonObject { put("id", if (broken(Breakage.ITEM_TWICE)) first else first + 1); put("name", "${t.name} part 2") })
+                    }
+                }
             }
         }
         call.json(buildJsonObject { put("statuses", JsonArray(statuses)) })
@@ -1397,6 +1411,7 @@ class FakeSource(
         const val DEFAULT_LIMIT = 500
         const val MAX_LIMIT = 1000
         const val EVENTS_PAGE = 100
+        const val QUEUE_ITEMS = 9000
         const val PRUNED_YOUNG = 50
         const val MAX_KEY = 64
         const val TEST_EVENT_TAKES_MS = 50L

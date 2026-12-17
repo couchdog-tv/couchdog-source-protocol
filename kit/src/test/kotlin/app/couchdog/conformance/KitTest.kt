@@ -286,6 +286,16 @@ class KitTest {
     }
 
     @Test
+    fun `a connector at revision 7 lists its shows' queue items, and a revision-6 one isn't held to them`() {
+        val current = run(fake())
+        assertEquals(0, current.failed, current.results.filter { it.outcome == Outcome.FAIL }.toString())
+        assertEquals(listOf(Outcome.PASS), current.outcome("shows.downloads.items"))
+        val older = run(fake(revision = 6))
+        assertEquals(0, older.failed, older.results.filter { it.outcome == Outcome.FAIL }.toString())
+        assertEquals(listOf(Outcome.SKIP), older.outcome("shows.downloads.items"))
+    }
+
+    @Test
     fun `a pairing page behind the connector's own sign-in, by a redirect or a 401, is one the kit can't see into, and that's no failure`() {
         for (signIn in listOf("redirect", "401")) {
             val report = run(fake(pageSignIn = signIn))
