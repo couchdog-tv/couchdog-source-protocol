@@ -340,29 +340,32 @@ internal class Reads(
             }
             answer
         }
-        report.check(id("downloads.items"), "§6.3, §3", "Its statuses' queue items: each named once in a status, and listed where the queue has any (revision 7)") {
+        report.check(id("downloads.items"), "§6.3, §3", "Its statuses' queue items: none before revision 7, and each named once in a status") {
             val answer = statuses ?: skip("no statuses to ask about")
             val listed = answer.objects("statuses").filter { "items" in it }
             if (revision < 7) {
                 if (listed.isNotEmpty()) fail("a status lists items, and it's written to revision $revision: items come in revision 7, and a sender sends only what its revision defines (§1, §3)")
                 skip("it's written to revision $revision, before queue items (revision 7)")
             }
-            for (s in answer.objects("statuses")) {
-                val title = s.obj("ref")?.int("title")
+            for (s in listed) {
                 val ids = s.objects("items").map { it.int("id") }
-                expect(ids.size == ids.toSet().size) { "title $title's status names a queue item twice: $ids" }
+                expect(ids.size == ids.toSet().size) { "title ${s.obj("ref")?.int("title")}'s status names a queue item twice: $ids" }
             }
-            if ("fixes_stuck" !in source.pieces && "controls_downloads" !in source.pieces) skip("it lists neither fixes_stuck nor controls_downloads, so it may leave items out")
-            for (s in answer.objects("statuses")) {
-                val state = s.string("state")
-                expect(state !in IN_QUEUE || s.objects("items").isNotEmpty()) {
-                    "title ${s.obj("ref")?.int("title")} is $state with no items: a source written to revision 7 that lists fixes_stuck or controls_downloads lists the queue items of a status that has any (§6.3)"
+            // The queue decides which statuses have items (§6.3), and the kit can't see the queue.
+            if (listed.none { it.objects("items").isNotEmpty() }) skip("no status asked about has queue items: nothing of theirs may be in its queue")
+        }
+        report.check(id("downloads.progress"), "§6.2 downloads, §6.3", "POST downloads/progress: the same statuses, moved on, with the items the source has now") {
+            val body = statuses ?: skip("no statuses to ask about")
+            // Sent without their items, as Couchdog may send them (§6.3).
+            val bare = buildJsonObject {
+                put("statuses", JsonArray(body.objects("statuses").map { JsonObject(it - "items") }))
+            }
+            val answer = validObject(post("downloads/progress", bare), "calls.json#/\$defs/Statuses")
+            if (revision >= 7 && body.objects("statuses").any { it.objects("items").isNotEmpty() }) {
+                expect(answer.objects("statuses").any { it.objects("items").isNotEmpty() }) {
+                    "downloads/status listed queue items, and downloads/progress, sent those statuses without them, answers none: it answers the items the source has now, whatever the request carried (§6.3)"
                 }
             }
-        }
-        report.check(id("downloads.progress"), "§6.2 downloads", "POST downloads/progress: the same statuses, moved on") {
-            val body = statuses ?: skip("no statuses to ask about")
-            validObject(post("downloads/progress", body), "calls.json#/\$defs/Statuses")
         }
         report.check(id("downloads.describe"), "§6.2 downloads", "POST downloads/describe: a download named") {
             val ref = refs.firstOrNull() ?: skip("no titles to ask about")
@@ -390,9 +393,6 @@ internal class Reads(
         const val MAX_PAGES = 10_000
         const val SMALL_PAGES = 5
         const val EVENTS_PAGE = 100
-
-        /** A download's states that have something in the source's queue (§6.3). */
-        val IN_QUEUE = setOf("queued", "downloading", "importing")
 
         /** The reads of each piece, for a source that doesn't list it (§6.2). */
         val UNSUPPORTED_READS: Map<String, (Int) -> List<Call>> = mapOf(

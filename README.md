@@ -39,10 +39,11 @@ own, or `https` elsewhere), and that the URL, fetched with the play's headers an
 answers as its form says (206 to a range of a file, the start of a playlist or manifest). What has no playable is
 `not_found`.
 
-A source's **queue items** (revision 7) are checked in its `downloads/status`: none before revision 7, no item named
-twice in a status, and, from a source that lists `fixes_stuck` or `controls_downloads`, items in every status that's
-`queued`, `downloading` or `importing`. The kit never fixes or controls an item it's given: those act on downloads in
-flight.
+A source's **queue items** (revision 7) are checked in its `downloads/status`: none before revision 7, and no item
+named twice in a status. `downloads/progress` is sent the statuses without their items, as Couchdog may send them, and
+must answer the items the source has now. The kit can't see the source's queue, so it doesn't check which statuses
+list items, and skips the check when none does. It never fixes or controls an item it's given: those act on
+downloads in flight.
 
 Its events go to a **stand-in Couchdog** the kit serves. It asks each source for test events (`POST events/test`),
 refuses its token for a while (health must say so, and the events must come again from 1), takes one batch only in
