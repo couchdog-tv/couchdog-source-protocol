@@ -347,19 +347,35 @@ Couchdog's to say, so no source sends `ready`. States: `searching`, `queued`, `d
 `problem`.
 
 **Queue items** (revision 7). A status's `items` are what the source has in its queue for that download, each
-`{id, name?, episodes?, paused?, problem?}`: `id` is the queue item's own id (§4), the `item` of `POST queue/{item}/fix`,
-of `POST downloads/control` and of a `stuck` event (§7); `name` is the item's own name where it helps tell it apart (a
-release's name); `episodes` are the episodes it holds, as a `stuck` event names them (a show's download can be several
-items); `paused` says it was paused (`POST downloads/control`) and waits to be resumed; `problem` says why that item is
-stuck, where it is.
-- A source written to revision 7 or later that lists `fixes_stuck` or `controls_downloads` lists every queue item of a
-  status that has any (`queued`, `downloading`, `importing`, and a stuck download whatever its state). A status with
-  nothing in the queue (`searching`, `on_disk`, `gone`, `stopped`) has none. Another source may leave `items` out.
-- A status names each item once. One item can be in two statuses when it holds both (a season pack, asked for by two
-  refs); fixing or pausing it acts on it once.
-- `downloads/progress` answers the same items, moved on. An item gone from the queue since (finished, removed) is
-  `not_found` to `fix` and `control` (§6.4): Couchdog asks for the status again.
-- The status's own `problem` still says why the download is stuck; an item's `problem` says which item to fix.
+`{id, name?, episodes?, paused?, problem?}`.
+- **An item is one download in the source's queue**, however many records its own app keeps for it (Sonarr keeps a
+  season pack as one record per episode, all of one download). `id` is the item's own id (§4). It's the `item` of
+  `POST queue/{item}/fix`, of `POST downloads/control` and of a `stuck` event (§7), and it doesn't change while the
+  item is queued: the same in `downloads/status`, `downloads/progress` and `stuck`. `fix` and `control` act on the
+  whole item.
+- `name` is the item's own name where it helps tell it apart (a release's name).
+- `episodes` are the episodes it holds, as a `stuck` event names them: a show's download can be several items.
+  Absent for a film, and for a show's item whose episodes the source can't say yet. There, unlike §1's absent list,
+  absent means not known, and Couchdog takes the item as holding what the status's `ref` asked for.
+- `paused` says the item isn't moving because it's paused: by `POST downloads/control`, in the source's own app, or
+  with the whole downloader (`control` without `item`). A download's `state` stays what it was (`queued`,
+  `downloading`) while its items are paused.
+- `problem` says why that item is stuck, where it is. The status's own `problem` still says why the download is
+  stuck; an item's `problem` says which item to fix.
+
+Which statuses have items:
+- A source written to revision 7 or later that lists `fixes_stuck` or `controls_downloads` lists every queue item it
+  has for the download, whatever the status's `state`. The queue decides, not the state. A download usually has items
+  while `queued`, `downloading` or `importing`, but may have none there, while its downloader has taken it and the
+  queue hasn't listed it yet, or while a failed copy waits to be searched again (`retrying`). A stuck download keeps
+  its state (above) and still lists its items. Another source may leave `items` out.
+- A status names each item once. One item is in two statuses when it holds what both refs asked for (a season pack,
+  asked for by a ref for the show and one for its season): fixing or pausing it acts on it once.
+- `downloads/progress` answers, for each status it's sent, the items the source has for it now, as `downloads/status`
+  would, whatever `items` the request carried. An item that has joined since is in it, and one that has left isn't.
+  Couchdog may send its statuses without their items, and sends `items` to no connector written before revision 7 (§3).
+- An item gone from the queue since (finished, removed) is `not_found` to `fix` and `control` (§6.4): Couchdog asks
+  for the status again.
 
 ### 6.4 Actions and idempotency
 

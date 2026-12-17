@@ -212,7 +212,7 @@ enum class Breakage(
     READ_SENDS("read-sends", "events.not-sent", "it says its events are read, and sends them too", reads = true),
     READ_UNREACHED("read-unreached", "events.health", "its events read, its health says reachesCouchdog: false", reads = true),
     READ_SKIPS_TESTS("read-skips-tests", "events.read", "its events read, events/test writes no event", reads = true),
-    ITEMS_MISSING("items-missing", "downloads.items", "a show's download lists no queue items, though the shows list fixes_stuck"),
+    PROGRESS_ECHOES_ITEMS("progress-echoes-items", "downloads.progress", "downloads/progress answers only the queue items it was sent"),
     ITEM_TWICE("item-twice", "downloads.items", "a status names the same queue item twice"),
     ITEMS_REVISION_6("items-revision-6", "downloads.items", "its statuses list queue items, and it says revision 6"),
 }
@@ -339,6 +339,10 @@ class FakeSource(
 
     /** Titles following the seasons to come (`future`, revision 2), until a stop of the whole title. */
     private val following = mutableSetOf<String>()
+
+    /** Queue items paused one by one, and whether the whole downloader is (§6.3). */
+    private val pausedItems = mutableSetOf<Int>()
+    private var allPaused = false
     private val deleted = mutableSetOf<String>()
 
     /** Whether any action changed anything: the kit's tests check that, without --may-act, none did. */
@@ -624,9 +628,20 @@ class FakeSource(
                     if (asked.isEmpty() || !have.containsAll(asked)) notFound() else said("${asked.size} episodes chosen")
                 }
             }
-            post("queue/{item}/fix") { action(call, "fixes_stuck") { _, _, _ -> notFound() } }
+            post("queue/{item}/fix") {
+                val item = call.parameters["item"]?.toIntOrNull()
+                action(call, "fixes_stuck") { s, _, _ -> if (item == null || item !in queued(s)) notFound() else said("Item $item fixed") }
+            }
             post("downloads/control") {
-                action(call, "controls_downloads") { _, _, body -> if (body["item"] != null) notFound() else said("Downloads paused") }
+                action(call, "controls_downloads") { s, _, body ->
+                    val pause = body["action"]?.jsonPrimitive?.content == "pause"
+                    val item = body["item"]?.jsonPrimitive?.int
+                    when {
+                        item == null -> { synchronized(lock) { allPaused = pause }; said(if (pause) "Downloads paused" else "Downloads resumed") }
+                        item !in queued(s) -> notFound()
+                        else -> { synchronized(lock) { if (pause) pausedItems += item else pausedItems -= item }; said(if (pause) "Item $item paused" else "Item $item resumed") }
+                    }
+                }
             }
             get("titles/{id}/play") {
                 piece(call, STREAMS) { s ->
@@ -672,9 +687,17 @@ class FakeSource(
             }
             post("downloads/status") { piece(call, "downloads") { s -> downloadStatus(call, s) } }
             post("downloads/progress") {
-                piece(call, "downloads") { _ ->
+                piece(call, "downloads") { s ->
                     val body = Json.parseToJsonElement(call.receiveText()).jsonObject
-                    call.json(body)
+                    if (broken(Breakage.PROGRESS_ECHOES_ITEMS)) return@piece call.json(body)
+                    // The items it has now, whatever the request carried (§6.3).
+                    val moved = body["statuses"]?.jsonArray.orEmpty().map { st ->
+                        val status = st.jsonObject
+                        val t = s.titles.firstOrNull { it.id == status["ref"]?.jsonObject?.get("title")?.jsonPrimitive?.int }
+                        val items = t?.let { items(s, it) }
+                        JsonObject(status - "items" + (items?.let { mapOf("items" to it) } ?: emptyMap()))
+                    }
+                    call.json(buildJsonObject { put("statuses", JsonArray(moved)) })
                 }
             }
             post("downloads/describe") {
@@ -1380,18 +1403,28 @@ class FakeSource(
                 put("state", if (s.kind == "show") "downloading" else if (broken(Breakage.READY_STATE)) "ready" else "on_disk")
                 if (s.kind == "show") { put("sizeBytes", 2_000_000_000); put("leftBytes", 500_000_000); put("progress", 0.75) }
                 put("ids", t.getValue("ids"))
-                // Its queue items (revision 7, §6.3): two for each show downloading.
-                if ("fixes_stuck" in s.pieces && (says >= 7 || broken(Breakage.ITEMS_REVISION_6)) && !broken(Breakage.ITEMS_MISSING)) {
-                    val first = QUEUE_ITEMS + t.id * 2
-                    putJsonArray("items") {
-                        add(buildJsonObject { put("id", first); put("name", "${t.name} part 1") })
-                        add(buildJsonObject { put("id", if (broken(Breakage.ITEM_TWICE)) first else first + 1); put("name", "${t.name} part 2") })
-                    }
-                }
+                items(s, t)?.let { put("items", it) }
             }
         }
         call.json(buildJsonObject { put("statuses", JsonArray(statuses)) })
     }
+
+    /** Its queue items for a title (revision 7, §6.3): two for each show downloading. */
+    private fun items(s: Source, t: JsonObject): JsonArray? {
+        if (s.kind != "show" || "fixes_stuck" !in s.pieces || says < 7 && !broken(Breakage.ITEMS_REVISION_6)) return null
+        val first = QUEUE_ITEMS + t.id * 2
+        val ids = listOf(first, if (broken(Breakage.ITEM_TWICE)) first else first + 1)
+        return JsonArray(ids.mapIndexed { i, id ->
+            buildJsonObject {
+                put("id", id)
+                put("name", "${t.name} part ${i + 1}")
+                if (synchronized(lock) { allPaused || id in pausedItems }) put("paused", true)
+            }
+        })
+    }
+
+    /** Every queue item it lists. */
+    private fun queued(s: Source): Set<Int> = s.titles.flatMap { t -> items(s, t)?.map { it.jsonObject.getValue("id").jsonPrimitive.int }.orEmpty() }.toSet()
 
     private fun contentType() = if (broken(Breakage.NOT_JSON_TYPE)) ContentType.Text.Plain else ContentType.Application.Json
 
