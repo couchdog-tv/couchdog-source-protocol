@@ -360,7 +360,8 @@ internal class Reads(
             // it has now, as downloads/status would give them, so never that one. It may leave items out (§6.3).
             // Couchdog sends items to no connector written before revision 7 (§3).
             if (revision < 7) {
-                validObject(post("downloads/progress", body), "calls.json#/\$defs/Statuses")
+                val bare = buildJsonObject { put("statuses", JsonArray(body.objects("statuses").map { JsonObject(it - "items") })) }
+                validObject(post("downloads/progress", bare), "calls.json#/\$defs/Statuses")
                 return@check
             }
             val listed = body.objects("statuses").flatMap { s -> s.objects("items").mapNotNull { it.int("id") } }.toSet()
