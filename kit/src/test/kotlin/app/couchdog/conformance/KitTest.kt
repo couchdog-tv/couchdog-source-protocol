@@ -41,12 +41,13 @@ class KitTest {
         pageOwnPort: Boolean = false,
         events: String? = null,
         eachVisitor: Boolean = false,
+        progressWithoutItems: Boolean = false,
     ) = FakeSource(
         breakages, slow = 3.seconds, streams = streams, library = library, revision = revision,
         retry = 50.milliseconds, pruned = pruned, eventsAge = eventsAge, playHeaders = playHeaders, showsPlayable = showsPlayable,
         needsSetup = needsSetup, update = update, behind = behind, updateTakes = 300.milliseconds, restartTakes = 200.milliseconds,
         downloadStartsAgain = downloadStartsAgain, cannotReadReleases = cannotReadReleases, pageSignIn = pageSignIn, pageOwnPort = pageOwnPort,
-        events = events, eachVisitor = eachVisitor,
+        events = events, eachVisitor = eachVisitor, progressWithoutItems = progressWithoutItems,
     )
 
     /** A run that may ask the connector to update itself (§9). */
@@ -293,6 +294,15 @@ class KitTest {
         val older = run(fake(revision = 6))
         assertEquals(0, older.failed, older.results.filter { it.outcome == Outcome.FAIL }.toString())
         assertEquals(listOf(Outcome.SKIP), older.outcome("shows.downloads.items"))
+    }
+
+    @Test
+    fun `downloads progress may leave its statuses' queue items out, and answers none it no longer has where it gives them`() {
+        for (without in listOf(false, true)) {
+            val report = run(fake(progressWithoutItems = without))
+            assertEquals(0, report.failed, report.results.filter { it.outcome == Outcome.FAIL }.toString())
+            assertEquals(listOf(Outcome.PASS), report.outcome("shows.downloads.progress"), "without items: $without")
+        }
     }
 
     @Test

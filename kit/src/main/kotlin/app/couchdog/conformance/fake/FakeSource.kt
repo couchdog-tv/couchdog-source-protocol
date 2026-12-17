@@ -212,7 +212,7 @@ enum class Breakage(
     READ_SENDS("read-sends", "events.not-sent", "it says its events are read, and sends them too", reads = true),
     READ_UNREACHED("read-unreached", "events.health", "its events read, its health says reachesCouchdog: false", reads = true),
     READ_SKIPS_TESTS("read-skips-tests", "events.read", "its events read, events/test writes no event", reads = true),
-    PROGRESS_ECHOES_ITEMS("progress-echoes-items", "downloads.progress", "downloads/progress answers only the queue items it was sent"),
+    PROGRESS_ECHOES_ITEMS("progress-echoes-items", "downloads.progress", "downloads/progress answers the queue items it was sent, one gone from its queue too"),
     ITEM_TWICE("item-twice", "downloads.items", "a status names the same queue item twice"),
     ITEMS_REVISION_6("items-revision-6", "downloads.items", "its statuses list queue items, and it says revision 6"),
 }
@@ -271,6 +271,8 @@ class FakeSource(
     private val events: String? = null,
     /** Its page gives each visitor a code of their own (§5, revision 6), as a connector whose events are read may. */
     private val eachVisitor: Boolean = false,
+    /** Its `downloads/progress` leaves its statuses' queue items out, as it may (§6.3). Not a breakage. */
+    private val progressWithoutItems: Boolean = false,
 ) {
     private fun broken(b: Breakage) = b in breakages
 
@@ -690,11 +692,11 @@ class FakeSource(
                 piece(call, "downloads") { s ->
                     val body = Json.parseToJsonElement(call.receiveText()).jsonObject
                     if (broken(Breakage.PROGRESS_ECHOES_ITEMS)) return@piece call.json(body)
-                    // The items it has now, whatever the request carried (§6.3).
+                    // The items it has now, whatever the request carried, or none at all (§6.3).
                     val moved = body["statuses"]?.jsonArray.orEmpty().map { st ->
                         val status = st.jsonObject
                         val t = s.titles.firstOrNull { it.id == status["ref"]?.jsonObject?.get("title")?.jsonPrimitive?.int }
-                        val items = t?.let { items(s, it) }
+                        val items = t?.takeUnless { progressWithoutItems }?.let { items(s, it) }
                         JsonObject(status - "items" + (items?.let { mapOf("items" to it) } ?: emptyMap()))
                     }
                     call.json(buildJsonObject { put("statuses", JsonArray(moved)) })
