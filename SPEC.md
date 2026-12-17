@@ -371,9 +371,11 @@ Which statuses have items:
   its state (above) and still lists its items. Another source may leave `items` out.
 - A status names each item once. One item is in two statuses when it holds what both refs asked for (a season pack,
   asked for by a ref for the show and one for its season): fixing or pausing it acts on it once.
-- `downloads/progress` answers, for each status it's sent, the items the source has for it now, as `downloads/status`
-  would, whatever `items` the request carried. An item that has joined since is in it, and one that has left isn't.
-  Couchdog may send its statuses without their items, and sends `items` to no connector written before revision 7 (§3).
+- `downloads/progress` may leave `items` out, so it stays cheap. Where a status in its answer has them, they're the
+  items the source has for it now, as `downloads/status` would give them, whatever `items` the request carried: an
+  item that has joined since is in it, and one that has left isn't. A reader takes a download's queue items from
+  `downloads/status`, never from an answer to `downloads/progress`. Couchdog may send its statuses without their items,
+  and sends `items` to no connector written before revision 7 (§3).
 - An item gone from the queue since (finished, removed) is `not_found` to `fix` and `control` (§6.4): Couchdog asks
   for the status again.
 

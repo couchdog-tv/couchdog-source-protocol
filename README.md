@@ -40,9 +40,9 @@ answers as its form says (206 to a range of a file, the start of a playlist or m
 `not_found`.
 
 A source's **queue items** (revision 7) are checked in its `downloads/status`: none before revision 7, and no item
-named twice in a status. `downloads/progress` is sent the statuses without their items, as Couchdog may send them, and
-must answer the items the source has now. The kit can't see the source's queue, so it doesn't check which statuses
-list items, and skips the check when none does. It never fixes or controls an item it's given: those act on
+named twice in a status. `downloads/progress` is sent the statuses with an item that isn't in the source's queue: it
+may leave items out, and where it answers them, they're the ones the source has now, so never that one. The kit can't
+see the source's queue, so it doesn't check which statuses list items, and skips the check when none does. It never fixes or controls an item it's given: those act on
 downloads in flight.
 
 Its events go to a **stand-in Couchdog** the kit serves. It asks each source for test events (`POST events/test`),

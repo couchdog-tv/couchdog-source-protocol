@@ -354,17 +354,30 @@ internal class Reads(
             // The queue decides which statuses have items (§6.3), and the kit can't see the queue.
             if (listed.none { it.objects("items").isNotEmpty() }) skip("no status asked about has queue items: nothing of theirs may be in its queue")
         }
-        report.check(id("downloads.progress"), "§6.2 downloads, §6.3", "POST downloads/progress: the same statuses, moved on, with the items the source has now") {
+        report.check(id("downloads.progress"), "§6.2 downloads, §6.3", "POST downloads/progress: the same statuses, moved on, with no queue item it no longer has") {
             val body = statuses ?: skip("no statuses to ask about")
-            // Sent without their items, as Couchdog may send them (§6.3).
-            val bare = buildJsonObject {
-                put("statuses", JsonArray(body.objects("statuses").map { JsonObject(it - "items") }))
+            // Sent with an item that's left its queue (or was never in it): where it answers items, they're the ones
+            // it has now, as downloads/status would give them, so never that one. It may leave items out (§6.3).
+            // Couchdog sends items to no connector written before revision 7 (§3).
+            if (revision < 7) {
+                val bare = buildJsonObject { put("statuses", JsonArray(body.objects("statuses").map { JsonObject(it - "items") })) }
+                validObject(post("downloads/progress", bare), "calls.json#/\$defs/Statuses")
+                return@check
             }
-            val answer = validObject(post("downloads/progress", bare), "calls.json#/\$defs/Statuses")
-            if (revision >= 7 && body.objects("statuses").any { it.objects("items").isNotEmpty() }) {
-                expect(answer.objects("statuses").any { it.objects("items").isNotEmpty() }) {
-                    "downloads/status listed queue items, and downloads/progress, sent those statuses without them, answers none: it answers the items the source has now, whatever the request carried (§6.3)"
+            val listed = body.objects("statuses").flatMap { s -> s.objects("items").mapNotNull { it.int("id") } }.toSet()
+            val left = generateSequence(Int.MAX_VALUE) { it - 1 }.first { it !in listed }
+            val sent = buildJsonObject {
+                put("statuses", JsonArray(body.objects("statuses").map { s ->
+                    JsonObject(s + ("items" to JsonArray(s.objects("items") + buildJsonObject { put("id", left) })))
+                }))
+            }
+            val answer = validObject(post("downloads/progress", sent), "calls.json#/\$defs/Statuses")
+            for (s in answer.objects("statuses").filter { "items" in it }) {
+                val ids = s.objects("items").map { it.int("id") }
+                expect(left !in ids) {
+                    "title ${s.obj("ref")?.int("title")}'s status answers queue item $left, sent to it and in no status it gave: where downloads/progress answers items, they're the ones the source has now, as downloads/status would give them, whatever the request carried (§6.3)"
                 }
+                expect(ids.size == ids.toSet().size) { "title ${s.obj("ref")?.int("title")}'s status names a queue item twice: $ids" }
             }
         }
         report.check(id("downloads.describe"), "§6.2 downloads", "POST downloads/describe: a download named") {
