@@ -116,7 +116,10 @@ types = {
                            "sizeBytes": N0, "leftBytes": N0, "secondsLeft": N0,
                            "progress": {"type": "number", "minimum": 0, "maximum": 1}, "retrying": B,
                            "episodesOnDisk": N0, "episodesTotal": N0, "problem": S1, "lastSearchedAt": TIME,
-                           "ids": t("Ids")}, ["ref", "name", "state"]),
+                           "ids": t("Ids"),
+                           # Its queue items (revision 7, SPEC §6.3).
+                           "items": arr(t("QueueItem"))}, ["ref", "name", "state"]),
+    "QueueItem": obj({"id": ID, "name": S1, "episodes": arr(t("EpisodeNumber")), "paused": B, "problem": S1}, ["id"]),
     "Said": obj({"said": S1, "details": {}}, ["said"]),
     "Error": obj({"error": enum("bad_request", "unknown_source", "unauthorized", "wrong_code", "forbidden",
                                 "not_found", "cannot", "idempotency_conflict", "in_progress", "cannot_adopt",
