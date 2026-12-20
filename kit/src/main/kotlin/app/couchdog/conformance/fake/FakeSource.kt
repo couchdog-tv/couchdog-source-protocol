@@ -23,6 +23,7 @@ import io.ktor.server.response.respondText
 import io.ktor.server.routing.RoutingCall
 import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
+import io.ktor.server.routing.options
 import io.ktor.server.routing.post
 import io.ktor.server.routing.route
 import io.ktor.server.routing.routing
@@ -212,6 +213,9 @@ enum class Breakage(
     READ_SENDS("read-sends", "events.not-sent", "it says its events are read, and sends them too", reads = true),
     READ_UNREACHED("read-unreached", "events.health", "its events read, its health says reachesCouchdog: false", reads = true),
     READ_SKIPS_TESTS("read-skips-tests", "events.read", "its events read, events/test writes no event", reads = true),
+    CODE_FOR_ANY_BODY("code-for-any-body", "pairing.code-on-request", "it gives a code on request whatever the Content-Type, as a page on another site could send it", reads = true),
+    CORS_ON_CODE("cors-on-code", "pairing.code-on-request", "it answers CORS on the code route, as a proxy adding it site-wide would", reads = true),
+    ON_REQUEST_REVISION_7("on-request-revision-7", "handshake.on-request", "it says it gives a code on request, and revision 7", reads = true),
     PROGRESS_ECHOES_ITEMS("progress-echoes-items", "downloads.progress", "downloads/progress answers the queue items it was sent, one gone from its queue too"),
     ITEM_TWICE("item-twice", "downloads.items", "a status names the same queue item twice"),
     ITEMS_REVISION_6("items-revision-6", "downloads.items", "its statuses list queue items, and it says revision 6"),
@@ -230,7 +234,7 @@ class FakeSource(
     private val streams: Boolean = false,
     private val library: Boolean = true,
     /** The spec's revision it says it's written to: a later one than the kit knows is the kit's to say it can't judge. */
-    private val revision: Int = 7,
+    private val revision: Int = 8,
     /** Headers its plays carry beside the one their URLs need (a `Referer`, an API version). */
     private val playHeaders: Map<String, String> = emptyMap(),
     /** Whether its streamed shows have anything to play yet: without, every season's files is 0, which is honest (§6.7). */
@@ -491,6 +495,25 @@ class FakeSource(
             call.json(handshake())
         }
         post("/couchdog/pair") { pair(call) }
+        // A code on request (§5, revision 8): only to a request of JSON, which no page on another site sends unasked.
+        if (broken(Breakage.CORS_ON_CODE)) options("/couchdog/pair/code") {
+            call.response.header("Access-Control-Allow-Origin", "*")
+            call.response.header("Access-Control-Allow-Methods", "POST")
+            call.response.header("Access-Control-Allow-Headers", "content-type")
+            call.respond(HttpStatusCode.NoContent)
+        }
+        post("/couchdog/pair/code") {
+            if (!eachVisitor) return@post call.error(404, "not_found")
+            if (broken(Breakage.CORS_ON_CODE)) call.response.header("Access-Control-Allow-Origin", "*")
+            val json = call.request.header("Content-Type")?.startsWith("application/json") == true
+            if (!json && !broken(Breakage.CODE_FOR_ANY_BODY)) return@post call.error(400, "bad_request", "Ask with a body of JSON")
+            // The body read as a real connector reads it: broken, whatever its type.
+            val asked = runCatching { Json.parseToJsonElement(call.receiveText()) as? JsonObject }.getOrNull()
+            val revision = (asked?.get("revision") as? JsonPrimitive)?.content?.toIntOrNull()
+            if (revision == null || revision < 8) return@post call.error(400, "bad_request", "Ask with Couchdog's revision, 8 or later")
+            val code = visit()
+            call.json(buildJsonObject { put("code", code); put("until", Instant.now().plusSeconds(CODE_LIFE.inWholeSeconds).truncatedTo(java.time.temporal.ChronoUnit.MILLIS).toString()) })
+        }
         // Its pairing page (§5), the code shown to whoever reaches it: in the kit's tests, only ever from this machine.
         get("/") { showPage(call) }
         get("/couchdog/v1/update") {
@@ -827,6 +850,7 @@ class FakeSource(
         broken(Breakage.PAIRING_REVISION_4) -> 4
         broken(Breakage.EVENTS_REVISION_5) -> 5
         broken(Breakage.ITEMS_REVISION_6) -> 6
+        broken(Breakage.ON_REQUEST_REVISION_7) -> 7
         else -> revision
     }
 
@@ -843,6 +867,8 @@ class FakeSource(
                 put("page", if (broken(Breakage.PAGE_NOT_THERE)) "/pair" else "/")
                 pagePort?.let { put("port", it); put("tls", false) }
                 put("said", "Open Fake connector's page and enter the code it shows.")
+                // An open connector gives a Couchdog that asks a code of its own (revision 8, §5).
+                if (eachVisitor && (says >= 8 || broken(Breakage.ON_REQUEST_REVISION_7))) put("on_request", true)
             }
         }
         // How its events are delivered is revision 6's (§7).

@@ -54,7 +54,8 @@ a connector is recognised on the network. It says nothing secret. Answer: `hands
 - `setup` lists what the source needs from the household, each `{key, label, secret, optional}`. A secret is never
   shown again once entered.
 - `pairing` (revision 5, required from it on) says where the pairing code is: the connector's pairing page, and a
-  sentence on how to get it (§5).
+  sentence on how to get it (§5); with `on_request` (revision 8), an open connector also gives a Couchdog that asks a
+  code of its own (§5).
 - `events` (revision 6) says how its events are delivered (§7): `send`, it sends them to Couchdog, or `read`, Couchdog
   reads them from it. Absent, it's `send`. It's the connector's as a whole, as it runs: one that can do both (sending
   at home, read where it's on the internet) says which it does there, as its own settings say.
@@ -95,6 +96,9 @@ a connector is recognised on the network. It says nothing secret. Answer: `hands
   and `POST downloads/control` take, so Couchdog can fix or pause one download it was told about by `downloads/status`.
   A source written to revision 7 that lists `fixes_stuck` or `controls_downloads` gives them. A Couchdog before
   revision 7 ignores them (§1).
+- **Revision 8** adds a code on request (§5): an open connector's `pairing.on_request`, and `POST
+  /couchdog/pair/code`, which gives the Couchdog that asks a code as its page gives a visitor one, so pairing with it
+  takes one tap. A Couchdog before revision 8 never asks, and pairs with the code from the page as before.
 - **Older Couchdogs**: a Couchdog names in its pairing request only the sources it will use, and the connector answers
   only those (§5). A revision-1 Couchdog never names a stream source (a `gives` it doesn't know isn't used, §1), so it
   never sees `"roots": []`.
@@ -164,6 +168,36 @@ the connector is paired. The conformance kit checks none of this: it's given the
     counts for it are that pairing's alone, and no call made with one pairing's token reads or changes another's;
   - takes only a pairing request whose `revision` is 6 or later (`bad_request` otherwise, saying it needs a newer
     Couchdog).
+- **A code on request** (revision 8): an open connector may also give a code to a Couchdog that asks, so whoever is
+  pairing needn't fetch it from the page and type it in. Its handshake then says `"on_request": true` in `pairing`, and
+  `POST /couchdog/pair/code` (`pairing.json#/$defs/CodeRequest`, Couchdog's `revision`, 8 or later) answers
+  `pairing.json#/$defs/CodeAnswer`: a code and when it stops being good (`until`), each as a visit to the page gets
+  them (a code of its own, 10 minutes, used once), counted against the address the request came from as a visit is.
+  Asked for more than it gives that address, `too_many` (429, with `Retry-After`); holding as many codes or pairings as
+  it takes, `not_ready` (503). Couchdog asks for one when it pairs, never before, and pairs with it at once.
+  - **What the connector does on this route**, so the code goes only to the program that asked, never to a web page:
+    - it gives a code only to a request whose `Content-Type` is `application/json`, refusing any other (or none) with
+      `bad_request` and no code, whatever the body: that's the one a page on another site can't send without asking
+      the browser first (a CORS preflight);
+    - it answers no CORS on it: no `Access-Control-Allow-*` header on any answer, a preflight's included, so a browser
+      never sends the request and no page reads a code;
+    - it should refuse (`bad_request`) a request that carries `Origin`, `Sec-Fetch-Site` or `Sec-Fetch-Mode`, which a
+      browser adds to what a page sends and a Couchdog never does, so a proxy in front that adds CORS can't undo the
+      rest.
+  - **Its page**, as it now shares a count with the Couchdog that asks (a household's browsers and its Couchdog are
+    often one address): an open connector that says `on_request` should make a code only for a visit, a top-level
+    navigation (`Sec-Fetch-Dest: document` with `Sec-Fetch-Mode: navigate`, or a request without them), answering any
+    other load (an image, a frame, a script on another site) without one, and should forbid framing it
+    (`Content-Security-Policy: frame-ancestors 'none'`), so no other site can spend a visitor's codes by loading it.
+  - It gives nobody more than the page does: anyone may visit the page and be given a code, and an open connector
+    serves every pairing alike.
+  - **Couchdog's side**: it acts on `on_request` only from a connector written to revision 8 or later (an earlier
+    one's means nothing, §1). An ask that's refused for anything but `too_many` (whose count the page shares), that
+    isn't answered, or whose answer isn't a `CodeAnswer`, falls back to the page: Couchdog asks for the code its page
+    shows, as for any connector, so one whose route is broken (a proxy without it, a partial deploy) can still be
+    paired.
+  - Only an open connector says `on_request`. A connector whose page is the household's own never gives a code to
+    whoever asks: being on the household's network, or behind its sign-in, is what its code proves.
 - **So it can be checked**: the code is in the page as text (tags and spaces may stand between its digits), not only
   drawn by a script. A page behind a sign-in asks for it by redirecting to the sign-in or answering `401`, never with a
   `200` that shows something else, or a `403`, which reads as the page refusing.
@@ -261,7 +295,8 @@ Rules:
   tokens and streams, answering `204`; that token is `unauthorized` from then on. Unpaired on the connector's side (its
   own page), it does the same; Couchdog learns it from a `401` and says so in the source's health.
 - Pairing errors (`Error`, §6.6): `bad_request` (400), `wrong_code` (401), `code_expired` (410), `too_many` (429),
-  `unknown_source` (400), `cannot_adopt` (409), `path_mismatch` (409).
+  `unknown_source` (400), `cannot_adopt` (409), `path_mismatch` (409); and asking for a code (revision 8): `bad_request`
+  (400, a body that isn't JSON, or a `revision` before 8), `too_many` (429), `not_ready` (503).
 
 ## 6. Calls from Couchdog to a source
 

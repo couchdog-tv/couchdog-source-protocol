@@ -45,7 +45,11 @@ data class Timeouts(
 class Unanswered(message: String) : Exception(message)
 
 /** An answer as it came: its status, Content-Type, text and how long it took. */
-class Answer(val method: String, val path: String, val status: Int, val contentType: String?, val text: String, val millis: Long) {
+class Answer(
+    val method: String, val path: String, val status: Int, val contentType: String?, val text: String, val millis: Long,
+    /** The names of the headers it answered with, in lower case. */
+    val headerNames: Set<String> = emptySet(),
+) {
     /** The body as JSON, or null when it isn't. */
     val json: JsonElement? by lazy { if (Schemas.isJson(text)) Json.parseToJsonElement(text) else null }
 
@@ -98,7 +102,8 @@ class Wire(val base: String, pinned: String?, publicTrust: X509TrustManager? = n
 
     /**
      * [method] [path] with [query] percent-encoded (each value whole: a time, an `ids` object), [token] as a bearer,
-     * [body] as JSON and any other [headers]; within [timeout], else [Unanswered].
+     * [body] as JSON and any other [headers]; within [timeout], else [Unanswered]. [raw] sends that text as the body
+     * instead, as [rawType] (null: with no `Content-Type` at all), as a page on another site could (§5).
      */
     fun call(
         method: String,
@@ -108,13 +113,16 @@ class Wire(val base: String, pinned: String?, publicTrust: X509TrustManager? = n
         token: String? = null,
         body: JsonElement? = null,
         headers: Map<String, String> = emptyMap(),
+        raw: String? = null,
+        rawType: String? = null,
     ): Answer {
         val shown = path + if (query.isEmpty()) "" else "?" + query.joinToString("&") { (k, v) -> "${encode(k)}=${encode(v)}" }
         val request = Request.Builder().url(base + shown).apply {
             header("Accept", "application/json")
             token?.let { header("Authorization", "Bearer $it") }
             headers.forEach { (k, v) -> header(k, v) }
-            val content = body?.let { Json.encodeToString(JsonElement.serializer(), it).toRequestBody(JSON) }
+            val content = raw?.toByteArray()?.toRequestBody(rawType?.toMediaType())
+                ?: body?.let { Json.encodeToString(JsonElement.serializer(), it).toRequestBody(JSON) }
             method(method, content ?: if (method == "POST") ByteArray(0).toRequestBody(null) else null)
         }.build()
         val call = client.newCall(request)
@@ -123,7 +131,10 @@ class Wire(val base: String, pinned: String?, publicTrust: X509TrustManager? = n
         return try {
             call.execute().use { response ->
                 val text = response.body.string()
-                Answer(method, shown, response.code, response.header("Content-Type"), text, (System.nanoTime() - started) / 1_000_000)
+                Answer(
+                    method, shown, response.code, response.header("Content-Type"), text, (System.nanoTime() - started) / 1_000_000,
+                    response.headers.names().mapTo(mutableSetOf()) { it.lowercase() },
+                )
             }
         } catch (e: InterruptedIOException) {
             throw Unanswered("$method $shown didn't answer within ${timeout.inWholeSeconds.coerceAtLeast(1)} s (§6.5)")

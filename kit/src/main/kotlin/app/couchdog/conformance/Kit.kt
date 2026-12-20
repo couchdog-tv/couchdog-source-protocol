@@ -1,5 +1,6 @@
 package app.couchdog.conformance
 
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
@@ -81,6 +82,9 @@ class Kit(private val options: Options, private val report: Report) {
 
     /** Its events are read by Couchdog, not sent (§7, revision 6): its handshake says `events: read`. */
     private var read = false
+
+    /** It gives a code on request (§5, revision 8): its handshake's `pairing` says `on_request`. */
+    private var onRequest = false
 
     /** The `SourceId`s of the sources that give a stream, which have no imports to catch up (§6.1, §7). */
     @Volatile private var streamSources = emptySet<String>()
@@ -194,6 +198,13 @@ class Kit(private val options: Options, private val report: Report) {
             }
             read = events == "read"
         }
+        if (handshake.obj("pairing")?.boolean("on_request") == true) {
+            report.check("handshake.on-request", "§3, §5", "It gives a code on request, it's written to revision 8 or later, and its events are read") {
+                expect(majors.second >= 8) { "it's written to revision ${majors.second}, and on_request comes in revision 8: a sender sends only what its revision defines (§1, §3)" }
+                expect(read) { "it gives a code on request, and its events aren't read: only an open connector gives one to whoever asks (§5)" }
+            }
+            onRequest = true
+        }
         report.check("handshake.stable", "§2", "Asked again, it's the same instance with the same sources") {
             val again = validObject(wire.call("GET", "/couchdog/source", timeouts.read), "handshake.json")
             expect(again.string("instance") == handshake.string("instance")) { "instance ${handshake.string("instance")}, then ${again.string("instance")}" }
@@ -257,6 +268,7 @@ class Kit(private val options: Options, private val report: Report) {
 
         // First, while the code it's given is still the one it shows: pairing makes a new one.
         pairingPage(handshake.obj("pairing"), code)
+        codeOnRequest()
         val gives = sources.associate { it.string("key")!! to it.string("gives") }
         var pairedElsewhere = false
         report.check("pairing.events-host", "§5", "A Couchdog address on another host than the request came from is refused, without using the code up") {
@@ -348,6 +360,35 @@ class Kit(private val options: Options, private val report: Report) {
      * behind its sign-in is one the kit can't see into. Called at this machine's loopback, the page is read again as
      * another machine on the network would read it, since a page shown only to its own machine passes over loopback.
      */
+    /**
+     * A code on request (§5, revision 8): asked with Couchdog's revision, a code of its own and until when; asked with a
+     * body that isn't JSON, as a page on another site could send it without the browser asking first, refused.
+     */
+    private fun codeOnRequest() {
+        report.check("pairing.code-on-request", "§5", "Asked for a code (revision 8), it gives one, only to a request of JSON, and answers no CORS") {
+            if (!onRequest) skip("its handshake doesn't say it gives a code on request")
+            val body = buildJsonObject { put("revision", REVISION) }
+            val answer = wire.call("POST", "/couchdog/pair/code", timeouts.read, body = body)
+            expect(answer.ok) { "$answer: asked for a code, it gives one (§5)" }
+            valid(answer, "pairing.json#/\$defs/CodeAnswer")
+            expect(answer.headerNames.none { it.startsWith("access-control-allow") }) { "$answer with CORS: no page may read a code (§5)" }
+            // The same body as a page on another site can send it without a CORS preflight: refused, no code.
+            val raw = Json.encodeToString(JsonObject.serializer(), body)
+            for (type in listOf("text/plain", "application/x-www-form-urlencoded", null)) {
+                val sent = wire.call("POST", "/couchdog/pair/code", timeouts.read, raw = raw, rawType = type)
+                val shown = type ?: "no Content-Type"
+                expect(sent.status in 400..499) { "$sent to its body as $shown: a page on another site can send that without a CORS preflight, so it's refused (§5)" }
+                expect((sent.json as? JsonObject)?.get("code") == null) { "$sent to its body as $shown, with a code (§5)" }
+            }
+            // Nor does it answer a preflight, which would let a page send JSON.
+            val preflight = wire.call(
+                "OPTIONS", "/couchdog/pair/code", timeouts.read,
+                headers = mapOf("Origin" to "https://another.example", "Access-Control-Request-Method" to "POST", "Access-Control-Request-Headers" to "content-type"),
+            )
+            expect(preflight.headerNames.none { it.startsWith("access-control-allow") }) { "$preflight to a CORS preflight from another site, allowing it: no page may ask for a code (§5)" }
+        }
+    }
+
     private fun pairingPage(pairing: JsonObject?, code: String) {
         report.check("pairing.page", "§5", "Its pairing page shows the code to the household") {
             if (revision < 5 || pairing == null) skip("it's written to revision $revision, before the pairing page (revision 5)")
@@ -465,7 +506,7 @@ class Kit(private val options: Options, private val report: Report) {
 
     companion object {
         /** The revision of the spec this kit checks (§3). */
-        const val REVISION = 7
+        const val REVISION = 8
 
         /** How many redirects that keep its pairing page the kit follows (a slash added, http to https). */
         private const val MAX_PAGE_HOPS = 3
