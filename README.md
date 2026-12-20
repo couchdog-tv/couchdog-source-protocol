@@ -52,7 +52,8 @@ A connector whose events are read (`events: read`, revision 6) must send none: t
 events` from the start and after what it read, finds its test events there, and checks that its health says
 `reachesCouchdog: true` and the last event read. It takes a pairing from any address, so the kit doesn't try one
 from elsewhere, and its page may give each visitor a code of their own: the kit checks that the page shows a code,
-not the one it was given.
+not the one it was given. One that gives a code on request (`pairing.on_request`, revision 8) is asked for one, which
+must be a code and until when, and asked again with a body that isn't JSON, which it must refuse.
 
 **Over HTTPS**, a certificate valid for the connector's name by this machine's certificate authorities is checked by
 that name, with nothing pinned and no `--check` (revision 6); any other is pinned after its check.

@@ -145,7 +145,9 @@ handshake = obj({
     # tab dropped between them as naming a host. At another port or scheme than the address Couchdog called when given.
     "pairing": obj({"page": {"type": "string", "pattern": r"^/([!-.0-\[\]-~][!-\[\]-~]*)?$"},
                     "port": {"type": "integer", "minimum": 1, "maximum": 65535},
-                    "tls": B, "said": S1}, ["page", "said"]),
+                    "tls": B, "said": S1,
+                    # An open connector gives a Couchdog that asks a code of its own (revision 8, SPEC §5).
+                    "on_request": B}, ["page", "said"]),
     # How its events are delivered (revision 6, SPEC §7): sent to Couchdog, or read by it. Absent, sent.
     "events": enum("send", "read"),
 }, ["protocol", "revision", "instance", "name", "sources"]) | {
@@ -171,6 +173,9 @@ pairing = {
         "if": {"properties": {"couchdog": {"properties": {"address": {"pattern": "^https://"}}}}},
         "then": {"properties": {"couchdog": {"required": ["certificate"]}}},
     },
+    # POST /couchdog/pair/code (revision 8, SPEC §5): a code asked for by a Couchdog, from an open connector.
+    "CodeRequest": obj({"revision": {"type": "integer", "minimum": 8}}, ["revision"]),
+    "CodeAnswer": obj({"code": {"type": "string", "pattern": "^[0-9]{6}$"}, "until": TIME}, ["code", "until"]),
     "Answer": obj({"token": TOKEN,
                    # A stream source has no folders, so its roots are empty; any other source answers at least one (SPEC §5).
                    "sources": arr(obj({"key": KEY, "stream": S1, "roots": arr(S1)},
