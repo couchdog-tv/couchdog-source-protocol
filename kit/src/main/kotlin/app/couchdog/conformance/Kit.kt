@@ -1,5 +1,6 @@
 package app.couchdog.conformance
 
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
@@ -364,14 +365,27 @@ class Kit(private val options: Options, private val report: Report) {
      * body that isn't JSON, as a page on another site could send it without the browser asking first, refused.
      */
     private fun codeOnRequest() {
-        report.check("pairing.code-on-request", "§5", "Asked for a code (revision 8), it gives one, and only to a request of JSON") {
+        report.check("pairing.code-on-request", "§5", "Asked for a code (revision 8), it gives one, only to a request of JSON, and answers no CORS") {
             if (!onRequest) skip("its handshake doesn't say it gives a code on request")
             val body = buildJsonObject { put("revision", REVISION) }
             val answer = wire.call("POST", "/couchdog/pair/code", timeouts.read, body = body)
             expect(answer.ok) { "$answer: asked for a code, it gives one (§5)" }
             valid(answer, "pairing.json#/\$defs/CodeAnswer")
-            val plain = wire.call("POST", "/couchdog/pair/code", timeouts.read, headers = mapOf("Content-Type" to "text/plain"), body = null)
-            expect(plain.status in 400..499) { "$plain to a body that isn't JSON: a page on another site can send that without a CORS preflight, so it's refused (§5)" }
+            expect(answer.headerNames.none { it.startsWith("access-control-allow") }) { "$answer with CORS: no page may read a code (§5)" }
+            // The same body as a page on another site can send it without a CORS preflight: refused, no code.
+            val raw = Json.encodeToString(JsonObject.serializer(), body)
+            for (type in listOf("text/plain", "application/x-www-form-urlencoded", null)) {
+                val sent = wire.call("POST", "/couchdog/pair/code", timeouts.read, raw = raw, rawType = type)
+                val shown = type ?: "no Content-Type"
+                expect(sent.status in 400..499) { "$sent to its body as $shown: a page on another site can send that without a CORS preflight, so it's refused (§5)" }
+                expect((sent.json as? JsonObject)?.get("code") == null) { "$sent to its body as $shown, with a code (§5)" }
+            }
+            // Nor does it answer a preflight, which would let a page send JSON.
+            val preflight = wire.call(
+                "OPTIONS", "/couchdog/pair/code", timeouts.read,
+                headers = mapOf("Origin" to "https://another.example", "Access-Control-Request-Method" to "POST", "Access-Control-Request-Headers" to "content-type"),
+            )
+            expect(preflight.headerNames.none { it.startsWith("access-control-allow") }) { "$preflight to a CORS preflight from another site, allowing it: no page may ask for a code (§5)" }
         }
     }
 

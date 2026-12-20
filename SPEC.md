@@ -175,11 +175,27 @@ the connector is paired. The conformance kit checks none of this: it's given the
   them (a code of its own, 10 minutes, used once), counted against the address the request came from as a visit is.
   Asked for more than it gives that address, `too_many` (429, with `Retry-After`); holding as many codes or pairings as
   it takes, `not_ready` (503). Couchdog asks for one when it pairs, never before, and pairs with it at once.
+  - **What the connector does on this route**, so the code goes only to the program that asked, never to a web page:
+    - it gives a code only to a request whose `Content-Type` is `application/json`, refusing any other (or none) with
+      `bad_request` and no code, whatever the body: that's the one a page on another site can't send without asking
+      the browser first (a CORS preflight);
+    - it answers no CORS on it: no `Access-Control-Allow-*` header on any answer, a preflight's included, so a browser
+      never sends the request and no page reads a code;
+    - it should refuse (`bad_request`) a request that carries `Origin`, `Sec-Fetch-Site` or `Sec-Fetch-Mode`, which a
+      browser adds to what a page sends and a Couchdog never does, so a proxy in front that adds CORS can't undo the
+      rest.
+  - **Its page**, as it now shares a count with the Couchdog that asks (a household's browsers and its Couchdog are
+    often one address): an open connector that says `on_request` should make a code only for a visit, a top-level
+    navigation (`Sec-Fetch-Dest: document` with `Sec-Fetch-Mode: navigate`, or a request without them), answering any
+    other load (an image, a frame, a script on another site) without one, and should forbid framing it
+    (`Content-Security-Policy: frame-ancestors 'none'`), so no other site can spend a visitor's codes by loading it.
   - It gives nobody more than the page does: anyone may visit the page and be given a code, and an open connector
-    serves every pairing alike. What it guards is that the code goes only to the program that asked, never to a web
-    page: the request must be `Content-Type: application/json`, which a page on another site can't send without asking
-    the browser first (a CORS preflight), and the connector answers no CORS on this route, so a browser never sends it
-    and no page reads a code. So a page can't take a visitor's codes, or count them against the visitor's address.
+    serves every pairing alike.
+  - **Couchdog's side**: it acts on `on_request` only from a connector written to revision 8 or later (an earlier
+    one's means nothing, §1). An ask that's refused for anything but `too_many` (whose count the page shares), that
+    isn't answered, or whose answer isn't a `CodeAnswer`, falls back to the page: Couchdog asks for the code its page
+    shows, as for any connector, so one whose route is broken (a proxy without it, a partial deploy) can still be
+    paired.
   - Only an open connector says `on_request`. A connector whose page is the household's own never gives a code to
     whoever asks: being on the household's network, or behind its sign-in, is what its code proves.
 - **So it can be checked**: the code is in the page as text (tags and spaces may stand between its digits), not only
