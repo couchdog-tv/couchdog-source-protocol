@@ -168,6 +168,7 @@ enum class Breakage(
     GET_CLAIMS_AGAIN("get-claims-again", "act.get.again", "get claims what it already wanted"),
     STOP_KEEPS_WANTED("stop-keeps-wanted", "act.stop", "stop leaves the title wanted"),
     DELETE_KEEPS("delete-keeps", "act.delete", "a deleted title is still listed"),
+    DELETE_KEEPS_DOWNLOAD("delete-keeps-download", "act.delete.downloads", "a deleted title's download keeps downloading"),
     GET_WRONG_TITLE("get-wrong-title", CANNOT_RUN, "get answers with a title it already kept, not the one asked for"),
     TEST_EVENT_NO_SAID("test-event-no-said", "events.test", "events/test answers 204 with no Said"),
     EMPTY_ROOTS("empty-roots", "pairing.pairs", "its library sources answer pairing with no folders"),
@@ -234,7 +235,7 @@ class FakeSource(
     private val streams: Boolean = false,
     private val library: Boolean = true,
     /** The spec's revision it says it's written to: a later one than the kit knows is the kit's to say it can't judge. */
-    private val revision: Int = 8,
+    private val revision: Int = 9,
     /** Headers its plays carry beside the one their URLs need (a `Referer`, an API version). */
     private val playHeaders: Map<String, String> = emptyMap(),
     /** Whether its streamed shows have anything to play yet: without, every season's files is 0, which is honest (§6.7). */
@@ -371,6 +372,12 @@ class FakeSource(
             get() = synchronized(lock) {
                 (base + added[key].orEmpty()).filter { "$key/${it.id}" !in deleted || broken(Breakage.DELETE_KEEPS) }.map(::now)
             }
+
+        /** Whether the title was deleted: its downloads read `gone` from revision 9 (§6.2), and keep going when broken. */
+        /** Whether a call got the title (it wasn't one of its own): a film got is downloading until it's deleted. */
+        fun wasGot(id: Int) = synchronized(lock) { added[key].orEmpty().any { it.id == id } }
+
+        fun wasDeleted(id: Int) = synchronized(lock) { "$key/$id" in deleted }
 
         fun episodes(show: JsonObject) = if (stream) Data.streamEpisodes(show, broken(Breakage.EPISODE_WANTED), playable = showsPlayable && !broken(Breakage.EPISODES_NOT_PLAYABLE), credits = revision >= 3) else Data.episodes(show)
 
@@ -1424,11 +1431,18 @@ class FakeSource(
         }
         val refs = Json.parseToJsonElement(call.receiveText()).jsonObject["refs"]?.jsonArray.orEmpty().map { it.jsonObject }
         val statuses = refs.mapNotNull { ref ->
-            val t = s.titles.firstOrNull { it.id == ref["title"]?.jsonPrimitive?.int } ?: return@mapNotNull null
+            val id = ref["title"]?.jsonPrimitive?.int
+            val t = s.titles.firstOrNull { it.id == id }
+            // A deleted title's downloads read gone (revision 9, §6.2), unless it keeps downloading them.
+            if (t == null) {
+                if (says < 9 || id == null || !s.wasDeleted(id)) return@mapNotNull null
+                val state = if (broken(Breakage.DELETE_KEEPS_DOWNLOAD)) "downloading" else "gone"
+                return@mapNotNull buildJsonObject { put("ref", ref); put("name", "Deleted"); put("state", state) }
+            }
             buildJsonObject {
                 put("ref", ref)
                 put("name", t.name)
-                put("state", if (s.kind == "show") "downloading" else if (broken(Breakage.READY_STATE)) "ready" else "on_disk")
+                put("state", if (s.kind == "show" || s.wasGot(t.id)) "downloading" else if (broken(Breakage.READY_STATE)) "ready" else "on_disk")
                 if (s.kind == "show") { put("sizeBytes", 2_000_000_000); put("leftBytes", 500_000_000); put("progress", 0.75) }
                 put("ids", t.getValue("ids"))
                 items(s, t)?.let { put("items", it) }

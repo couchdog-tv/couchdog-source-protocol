@@ -99,6 +99,8 @@ a connector is recognised on the network. It says nothing secret. Answer: `hands
 - **Revision 8** adds a code on request (§5): an open connector's `pairing.on_request`, and `POST
   /couchdog/pair/code`, which gives the Couchdog that asks a code as its page gives a visitor one, so pairing with it
   takes one tap. A Couchdog before revision 8 never asks, and pairs with the code from the page as before.
+- **Revision 9** adds the second default port pair, 8810 and 8811 (§5), and asks of a connector written to it that a
+  delete stops the title's downloads (§6.2). A Couchdog before revision 9 looks only at 8789 and 8790.
 - **Older Couchdogs**: a Couchdog names in its pairing request only the sources it will use, and the connector answers
   only those (§5). A revision-1 Couchdog never names a stream source (a `gives` it doesn't know isn't used, §1), so it
   never sees `"roots": []`.
@@ -127,16 +129,18 @@ a connector is recognised on the network. It says nothing secret. Answer: `hands
 A connector can be paired with several Couchdogs (a test server and the household's), each pairing apart, and a
 Couchdog with several connectors.
 
-**Finding connectors.** A client looks for connectors at a list of default port pairs, **8789 (HTTP) and 8790
-(HTTPS)**, then **8810 (HTTP) and 8811 (HTTPS)**, so two connectors can share a machine, each on a pair of its own.
-A connector picks one pair as its default (another port can be set), and a client looks at every pair on the list.
-The spec never says which program uses which pair: a client asks the handshake. A connector found by plain HTTP on the
-same machine is offered at any of the list's HTTP ports (8789, 8810), not only the first. A connector may also
+**Finding connectors.** A client looks for connectors at a list of default port pairs: **8789 (HTTP) and 8790
+(HTTPS)**, and, from revision 9, **8810 (HTTP) and 8811 (HTTPS)**, so two connectors can share a machine, each on a
+pair of its own. A connector picks one pair as its default (another port can be set), and a client looks at every pair
+on the list, in no order that matters: when both pairs answer, both connectors are offered. A Couchdog written before
+revision 9 knows only the first pair, so a connector on the second is added there by its address. A third connector on
+one machine, or two that chose the same pair, need a port set, and are added by their address. The spec never says
+which program uses which pair: a client asks the handshake. A connector may also
 advertise itself by mDNS/DNS-SD as `_couchdog-source._tcp`, with TXT records `name=` (its name, as in its
 handshake) and `tls=0|1` (whether that port is HTTPS). So a client can find any connector without knowing which
 program it is, then ask its handshake. Anything on the network can advertise, so a client offers a connector found on
-another machine only when it advertises `tls=1`, where the certificate's check guards pairing (step 2); plain HTTP is
-offered only on the same machine or its containers' network. The TXT `name` is unverified, and shown as such until
+another machine only when it advertises `tls=1`, where the certificate's check guards pairing (step 2); plain HTTP (at any
+port of the list) is offered only on the same machine or its containers' network. The TXT `name` is unverified, and shown as such until
 the connector is paired. The conformance kit checks none of this: it's given the address.
 
 **Its pairing page** (revision 5). The handshake says where the code is shown, in `pairing`:
@@ -378,10 +382,13 @@ with `tvdb`, `follows_tvdb`'s. `follow`'s `seasons` are the ones wanted, a list 
 followed with nothing wanted, and a show already followed keeps what it wants (nothing is unwanted); to a revision-1
 connector, Couchdog sends `seasons: []` explicitly.
 
-**A delete stops the downloads.** `DELETE titles/{id}` also stops whatever the source is still downloading for that
-title, and `DELETE titles/{id}/seasons/{n}` whatever it is still downloading for that season, so nothing keeps
-downloading (using disk and the download service's connections) for something deleted. Its `downloads` status for the
-title then no longer lists them (§6.3).
+**A delete stops the downloads** (revision 9, asked of a connector written to it). `DELETE titles/{id}` also stops
+whatever the source is still downloading for that title, and `DELETE titles/{id}/seasons/{n}` whatever it is still
+downloading for that season, so nothing keeps downloading (using disk and the download service's connections) for
+something deleted. Afterwards the title's downloads read `gone` (§6.3), and what the download client held for them
+(the part already fetched) is removed with them. A download already `importing` may finish its import, but the title
+stays deleted. When one download also holds other seasons (a pack), a season delete stops that whole download: the
+other seasons in it can be got again.
 
 ### 6.3 Downloads
 
