@@ -261,11 +261,27 @@ internal class Actions(
             expect(after.string("future") != "true") { "it still follows the seasons to come after stop (future: true): stop without a season ends it" }
         }
         if (options.mayDelete && "deletes" in source.pieces) {
+            // What it was downloading for the title before the delete: with --may-act, the get above may have started one.
+            val inFlight = "downloads" in source.pieces && downloadState(source, title) in IN_FLIGHT
             report.check("${source.key}.act.delete", "§6.2 deletes", "DELETE titles/{id} (--may-delete): it's gone from its titles") {
                 validObject(send(source, Call("DELETE", "titles/$title")).also { did(source, Call("DELETE", "titles/$title"), it) }, "types.json#/\$defs/Said")
                 refused(wire.call("GET", root(source) + "titles/$title", timeouts.read, token = token), "not_found")
             }
+            report.check("${source.key}.act.delete.downloads", "§6.2 deletes, §6.3", "A delete stops the title's downloads: they read gone afterwards (revision 9)") {
+                if (revision < 9) skip("it's written to revision $revision; a delete stopping the title's downloads is asked of revision 9")
+                if ("downloads" !in source.pieces) skip("it doesn't list downloads")
+                if (!inFlight) skip("couldn't count on a download being in flight")
+                val after = downloadState(source, title)
+                expect(after == "gone") { "a download was in flight when the title was deleted, and its downloads status then says ${after ?: "nothing"}, not gone" }
+            }
         }
+    }
+
+    /** The state its `downloads/status` gives the title, or null when it gives none. */
+    private fun downloadState(source: Paired, title: Int): String? {
+        val body = buildJsonObject { put("refs", JsonArray(listOf(buildJsonObject { put("title", title) }))) }
+        val answer = runCatching { wire.call("POST", root(source) + "downloads/status", timeouts.read, token = token, body = body).json as? JsonObject }.getOrNull()
+        return answer?.objects("statuses")?.firstOrNull { it.obj("ref")?.int("title") == title }?.string("state")
     }
 
     /** Revision 2's `seasons: "all"` and `future` (§6.1), on a show the run got. */
@@ -307,6 +323,9 @@ internal class Actions(
         const val MAX_KEY = 64
         const val DID_SHOWN = 200
         const val NONE = Int.MAX_VALUE
+
+        /** States of a download that is under way, so a delete has something to stop. */
+        val IN_FLIGHT = setOf("queued", "downloading")
         const val MAX_PAGES = 10_000
 
         fun newKey() = "kit-${UUID.randomUUID()}"

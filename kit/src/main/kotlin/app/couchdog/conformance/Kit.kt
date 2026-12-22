@@ -506,7 +506,7 @@ class Kit(private val options: Options, private val report: Report) {
 
     companion object {
         /** The revision of the spec this kit checks (§3). */
-        const val REVISION = 8
+        const val REVISION = 9
 
         /** How many redirects that keep its pairing page the kit follows (a slash added, http to https). */
         private const val MAX_PAGE_HOPS = 3
@@ -524,7 +524,8 @@ class Kit(private val options: Options, private val report: Report) {
         fun randomToken(): String = ByteArray(32).also(random::nextBytes).let { Base64.getUrlEncoder().withoutPadding().encodeToString(it) }
 
         val NOT_CHECKED = listOf(
-            "finding connectors: their default ports (8789, 8790) and mDNS advertising (§5); the kit is given the address",
+            "finding connectors: their default ports (8789 and 8790, 8810 and 8811) and mDNS advertising (§5); the kit is given the address",
+            "a season's delete stopping its downloads, and one that stops what a pack held of other seasons: the kit deletes only the title it got, and only when it found a download in flight (§6.2)",
             "the actions that need a download in flight or files to act on: replace, delete-files, fix and follow (§6.2)",
             "controls_downloads: never sent, since a connector that mistook its item would pause every download; and fix and control on the items a status lists, which act on downloads in flight (§6.2, §6.3)",
             "which statuses list queue items, their ids the same in stuck events, and what paused says: the kit can't see the source's queue (§6.3)",
