@@ -127,8 +127,12 @@ a connector is recognised on the network. It says nothing secret. Answer: `hands
 A connector can be paired with several Couchdogs (a test server and the household's), each pairing apart, and a
 Couchdog with several connectors.
 
-**Finding connectors.** A connector listens by default on port 8789 for HTTP and 8790 for HTTPS (another can be set),
-and may advertise itself by mDNS/DNS-SD as `_couchdog-source._tcp`, with TXT records `name=` (its name, as in its
+**Finding connectors.** A client looks for connectors at a list of default port pairs, **8789 (HTTP) and 8790
+(HTTPS)**, then **8810 (HTTP) and 8811 (HTTPS)**, so two connectors can share a machine, each on a pair of its own.
+A connector picks one pair as its default (another port can be set), and a client looks at every pair on the list.
+The spec never says which program uses which pair: a client asks the handshake. A connector found by plain HTTP on the
+same machine is offered at any of the list's HTTP ports (8789, 8810), not only the first. A connector may also
+advertise itself by mDNS/DNS-SD as `_couchdog-source._tcp`, with TXT records `name=` (its name, as in its
 handshake) and `tls=0|1` (whether that port is HTTPS). So a client can find any connector without knowing which
 program it is, then ask its handshake. Anything on the network can advertise, so a client offers a connector found on
 another machine only when it advertises `tls=1`, where the certificate's check guards pairing (step 2); plain HTTP is
@@ -373,6 +377,11 @@ with `tvdb`, `follows_tvdb`'s. `follow`'s `seasons` are the ones wanted, a list 
 `get`'s (§6.1). From revision 2, absent or empty, the show is
 followed with nothing wanted, and a show already followed keeps what it wants (nothing is unwanted); to a revision-1
 connector, Couchdog sends `seasons: []` explicitly.
+
+**A delete stops the downloads.** `DELETE titles/{id}` also stops whatever the source is still downloading for that
+title, and `DELETE titles/{id}/seasons/{n}` whatever it is still downloading for that season, so nothing keeps
+downloading (using disk and the download service's connections) for something deleted. Its `downloads` status for the
+title then no longer lists them (§6.3).
 
 ### 6.3 Downloads
 
