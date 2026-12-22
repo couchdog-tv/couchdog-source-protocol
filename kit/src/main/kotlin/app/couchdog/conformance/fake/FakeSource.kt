@@ -373,10 +373,10 @@ class FakeSource(
                 (base + added[key].orEmpty()).filter { "$key/${it.id}" !in deleted || broken(Breakage.DELETE_KEEPS) }.map(::now)
             }
 
-        /** Whether the title was deleted: its downloads read `gone` from revision 9 (§6.2), and keep going when broken. */
         /** Whether a call got the title (it wasn't one of its own): a film got is downloading until it's deleted. */
         fun wasGot(id: Int) = synchronized(lock) { added[key].orEmpty().any { it.id == id } }
 
+        /** Whether the title was deleted: its downloads read `gone` from revision 9 (§6.2), and keep going when broken. */
         fun wasDeleted(id: Int) = synchronized(lock) { "$key/$id" in deleted }
 
         fun episodes(show: JsonObject) = if (stream) Data.streamEpisodes(show, broken(Breakage.EPISODE_WANTED), playable = showsPlayable && !broken(Breakage.EPISODES_NOT_PLAYABLE), credits = revision >= 3) else Data.episodes(show)

@@ -386,8 +386,9 @@ connector, Couchdog sends `seasons: []` explicitly.
 whatever the source is still downloading for that title, and `DELETE titles/{id}/seasons/{n}` whatever it is still
 downloading for that season, so nothing keeps downloading (using disk and the download service's connections) for
 something deleted. Afterwards the title's downloads read `gone` (§6.3), and what the download client held for them
-(the part already fetched) is removed with them. A download already `importing` may finish its import, but the title
-stays deleted. When one download also holds other seasons (a pack), a season delete stops that whole download: the
+(the part already fetched) is removed with them. A download already `importing` may finish its import, but the connector then
+removes what it brought in, so nothing stays on disk for the deleted title; an `imported` event for it may still
+arrive, and a client reads it as it would for any title the source no longer keeps (its title is `not_found`). When one download also holds other seasons (a pack), a season delete stops that whole download: the
 other seasons in it can be got again.
 
 ### 6.3 Downloads
