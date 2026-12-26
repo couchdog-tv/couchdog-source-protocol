@@ -18,7 +18,7 @@ import kotlin.time.Duration.Companion.seconds
 /** The kit passes a connector that keeps to the spec, and fails one broken in each way it checks. */
 class KitTest {
     private val quick = Timeouts(
-        health = 700.milliseconds, read = 5.seconds, action = 5.seconds, retry = 2.seconds,
+        health = 700.milliseconds, read = 5.seconds, lookup = 1500.milliseconds, action = 5.seconds, retry = 2.seconds,
         update = 1500.milliseconds, back = 4.seconds, poll = 50.milliseconds,
     )
 
@@ -290,6 +290,12 @@ class KitTest {
         assertEquals(0, report.failed, report.results.filter { it.outcome == Outcome.FAIL }.toString())
         assertEquals(listOf(Outcome.SKIP), report.outcome("pairing.page"))
         assertEquals(listOf(Outcome.SKIP), report.outcome("pairing.events-host"))
+    }
+
+    @Test
+    fun `a revision-9 connector isn't held to revision 10's lookup`() {
+        val older = run(fake(setOf(Breakage.SLOW_LOOKUP), revision = 9))
+        assertEquals(listOf(Outcome.PASS), older.outcome("films.lookup"))
     }
 
     @Test

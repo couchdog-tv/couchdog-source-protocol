@@ -300,10 +300,20 @@ internal class Reads(
         if ("changes_quality" in has) report.check(id("qualities"), "§6.2 changes_quality", "GET qualities") {
             validObject(get("qualities"), "calls.json#/\$defs/Qualities")
         }
-        if ("finds_titles" in has) report.check(id("lookup"), "§6.2 finds_titles", "GET lookup?q=&kind=: titles found by name") {
+        if ("finds_titles" in has) report.check(id("lookup"), "§6.2 finds_titles", "GET lookup?q=&kind=: titles found by name, within 10 s and with when they came out as revision 10 says") {
             val name = first?.obj("description")?.string("name") ?: "the"
-            val found = validObject(get("lookup", "q" to name, "kind" to source.kind), "calls.json#/\$defs/FoundList").objects("titles")
-            for (f in found) expect(f.string("kind") == source.kind) { "looking for ${source.kind}s found a ${f.string("kind")}" }
+            val answer = get("lookup", "q" to name, "kind" to source.kind, timeout = if (revision >= 10) timeouts.lookup else timeouts.read)
+            val found = validObject(answer, "calls.json#/\$defs/FoundList").objects("titles")
+            for (f in found) {
+                expect(f.string("kind") == source.kind) { "looking for ${source.kind}s found a ${f.string("kind")}" }
+                val dates = listOf("released", "firstAired").filter { f[it] != null }
+                if (revision < 10) {
+                    expect(dates.isEmpty()) { "${f.string("name")} has $dates, and it's written to revision $revision: they come in revision 10, and a sender sends only what its revision defines (§1)" }
+                } else {
+                    val other = if (source.kind == "movie") "firstAired" else "released"
+                    expect(other !in dates) { "${f.string("name")}, a ${source.kind}, has $other: a film's date is released, a show's firstAired" }
+                }
+            }
         }
         if ("follows_tvdb" in has) report.check(id("lookup-tvdb"), "§6.2 follows_tvdb", "GET lookup?tvdb=: a show by TheTVDB's id") {
             val tvdb = samples.firstNotNullOfOrNull { it.stringMap("ids")["tvdb"] } ?: skip("none of the titles read has a tvdb id")

@@ -108,8 +108,9 @@ types = {
                   ["title", "at"]),
     "Upcoming": obj({"title": ID, "season": N0, "number": N0, "name": S, "at": TIME}, ["title", "at"]),
     "File": obj({"id": ID, "path": S1, "sizeBytes": N0, "season": N0, "numbers": arr(N0)}, ["id", "path", "sizeBytes"]),
-    "Found": obj({"ids": t("Ids"), "kind": t("Kind"), "name": S1, "year": I, "overview": S, "poster": URL,
-                  "title": ID}, ["ids", "kind", "name"]),
+    # When it came out is revision 10's (SPEC §6.2): a film's released, a show's firstAired.
+    "Found": obj({"ids": t("Ids"), "kind": t("Kind"), "name": S1, "year": I, "released": DATE, "firstAired": DATE,
+                  "overview": S, "poster": URL, "title": ID}, ["ids", "kind", "name"]),
     "DownloadState": enum("searching", "queued", "downloading", "importing", "on_disk", "gone", "stopped"),
     "DownloadRef": obj({"title": ID, "seasons": arr(N0), "episodes": arr(ID), "name": S, "poster": URL}, ["title"]),
     "DownloadStatus": obj({"ref": t("DownloadRef"), "name": S1, "state": t("DownloadState"), "poster": URL,

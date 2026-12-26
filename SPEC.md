@@ -101,6 +101,8 @@ a connector is recognised on the network. It says nothing secret. Answer: `hands
   takes one tap. A Couchdog before revision 8 never asks, and pairs with the code from the page as before.
 - **Revision 9** adds the second default port pair, 8810 and 8811 (§5), and asks of a connector written to it that a
   delete stops the title's downloads (§6.2). A Couchdog before revision 9 looks only at 8789 and 8790.
+- **Revision 10** adds when a title came out to what `lookup` finds (§6.2): `released` and `firstAired`; and says how
+  Couchdog uses the answer, and asks for it within 10 s (§6.5). A Couchdog before revision 10 ignores the dates (§1).
 - **Older Couchdogs**: a Couchdog names in its pairing request only the sources it will use, and the connector answers
   only those (§5). A revision-1 Couchdog never names a stream source (a `gives` it doesn't know isn't used, §1), so it
   never sees `"roots": []`.
@@ -382,6 +384,19 @@ with `tvdb`, `follows_tvdb`'s. `follow`'s `seasons` are the ones wanted, a list 
 followed with nothing wanted, and a show already followed keeps what it wants (nothing is unwanted); to a revision-1
 connector, Couchdog sends `seasons: []` explicitly.
 
+**Finding titles** (`lookup` with `q`). A person is typing: Couchdog asks at each pause, every source that finds titles
+at once, beside a catalogue of its own when it has one, and shows what each finds as it comes.
+- **Answer soon.** Titles that arrive within about a second are shown together; later ones are added as they come, and
+  after 10 s Couchdog stops waiting (§6.5). A short list now is better than a long one later.
+- **Best match first.** Couchdog keeps each source's order. Where a catalogue of its own has answered, it adds only the
+  titles called what was typed.
+- **Every id it knows goes in `ids`** (§4), `tmdb` above all, as the same title found in two places is then shown once.
+  Couchdog looks up only the first few titles that come without `tmdb`, by their `imdb` or `tvdb`, and leaves out one it
+  can't place. A title is still valid without `tmdb`.
+- **When it came out** (revision 10), as a date (§1): `released` for a film, the first day it could be seen anywhere, in
+  cinemas or at home; `firstAired` for a show, its first episode's. A day still to come is sent too: by it, Couchdog says
+  a title isn't out yet. When only the year is known, send `year` alone, never a made-up day.
+
 **A delete stops the downloads** (revision 9, asked of a connector written to it). `DELETE titles/{id}` also stops
 whatever the source is still downloading for that title, and `DELETE titles/{id}/seasons/{n}` whatever it is still
 downloading for that season, so nothing keeps downloading (using disk and the download service's connections) for
@@ -461,7 +476,8 @@ kept under the key.
 
 ### 6.5 Timeouts
 
-Couchdog waits 5 s for `health`, 30 s for other reads and 2 minutes for actions. An action that runs on (a search)
+Couchdog waits 5 s for `health`, 10 s for `lookup` with `q` (revision 10; someone is waiting), 30 s for other reads and
+2 minutes for actions. An action that runs on (a search)
 answers once it has started. `POST /couchdog/v1/update` (§9) is answered within 30 s: it never waits for a download.
 
 ### 6.6 Errors

@@ -220,6 +220,9 @@ enum class Breakage(
     PROGRESS_ECHOES_ITEMS("progress-echoes-items", "downloads.progress", "downloads/progress answers the queue items it was sent, one gone from its queue too"),
     ITEM_TWICE("item-twice", "downloads.items", "a status names the same queue item twice"),
     ITEMS_REVISION_6("items-revision-6", "downloads.items", "its statuses list queue items, and it says revision 6"),
+    SLOW_LOOKUP("slow-lookup", "lookup", "lookup takes longer than 10 s"),
+    LOOKUP_DATES_REVISION_9("lookup-dates-revision-9", "lookup", "what lookup finds says when it came out, and it says revision 9"),
+    LOOKUP_DATE_OF_THE_OTHER("lookup-date-of-the-other", "lookup", "a film lookup finds has firstAired, a show's date"),
 }
 
 /**
@@ -235,7 +238,7 @@ class FakeSource(
     private val streams: Boolean = false,
     private val library: Boolean = true,
     /** The spec's revision it says it's written to: a later one than the kit knows is the kit's to say it can't judge. */
-    private val revision: Int = 9,
+    private val revision: Int = 10,
     /** Headers its plays carry beside the one their URLs need (a `Referer`, an API version). */
     private val playHeaders: Map<String, String> = emptyMap(),
     /** Whether its streamed shows have anything to play yet: without, every season's files is 0, which is honest (§6.7). */
@@ -749,9 +752,15 @@ class FakeSource(
             get("lookup") {
                 val wanted = if (call.parameters["tvdb"] != null) "follows_tvdb" else "finds_titles"
                 piece(call, wanted) { s ->
+                    if (wanted == "finds_titles" && broken(Breakage.SLOW_LOOKUP)) delay(slow)
+                    // When it came out (revision 10): a film's released, a show's firstAired.
+                    val date = if ((s.kind == "movie") != broken(Breakage.LOOKUP_DATE_OF_THE_OTHER)) "released" else "firstAired"
+                    val dated = says >= 10 || broken(Breakage.LOOKUP_DATES_REVISION_9)
                     val found = s.titles.filter { t ->
                         call.parameters["tvdb"]?.let { it == t.ids["tvdb"] } ?: t.name.contains(call.parameters["q"].orEmpty(), ignoreCase = true)
-                    }.map { t -> buildJsonObject { put("ids", t.getValue("ids")); put("kind", s.kind); put("name", t.name); put("title", t.id) } }
+                    }.map { t -> buildJsonObject { put("ids", t.getValue("ids")); put("kind", s.kind); put("name", t.name); put("title", t.id)
+                        t["description"]?.jsonObject?.get("year")?.takeIf { dated }?.let { put(date, "${it.jsonPrimitive.content}-03-19") }
+                    } }
                     call.json(buildJsonObject { put("titles", JsonArray(found)) })
                 }
             }
@@ -858,6 +867,7 @@ class FakeSource(
         broken(Breakage.EVENTS_REVISION_5) -> 5
         broken(Breakage.ITEMS_REVISION_6) -> 6
         broken(Breakage.ON_REQUEST_REVISION_7) -> 7
+        broken(Breakage.LOOKUP_DATES_REVISION_9) -> 9
         else -> revision
     }
 

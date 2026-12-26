@@ -506,7 +506,7 @@ class Kit(private val options: Options, private val report: Report) {
 
     companion object {
         /** The revision of the spec this kit checks (§3). */
-        const val REVISION = 9
+        const val REVISION = 10
 
         /** How many redirects that keep its pairing page the kit follows (a slash added, http to https). */
         private const val MAX_PAGE_HOPS = 3
