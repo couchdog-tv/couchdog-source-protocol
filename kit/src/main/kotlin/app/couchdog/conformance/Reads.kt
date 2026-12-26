@@ -294,7 +294,7 @@ internal class Reads(
     private fun Checking.datesOf(found: List<JsonObject>) {
         for (f in found) for (date in listOf("released", "firstAired").filter { f[it] != null }) {
             val name = f.string("name")
-            expect(revision >= 10) { "$name has $date, and it's written to revision $revision: it comes in revision 10, and a connector sends only what the revision it says defines (§3)" }
+            expect(revision >= 10) { "$name has $date, and it's written to revision $revision: it comes in revision 10, and a connector doesn't send what a later revision than the one it says adds (§3)" }
             expect(date == if (f.string("kind") == "movie") "released" else "firstAired") { "$name, a ${f.string("kind")}, has $date: a film's date is released, a show's firstAired" }
         }
     }

@@ -66,11 +66,12 @@ a connector is recognised on the network. It says nothing secret. Answer: `hands
   `/couchdog/v<n>/`. A new major is for a change that breaks a reader: a field changing meaning, or something required
   going. **Both sides keep speaking the previous major for six months** after the next is published.
 - Within a major, the spec has **revisions** (1, 2, …), each published with its schemas (tagged `v1.r<n>`). A revision
-  adds: an optional field, a piece, an enum value, an event type, a catalogue in `ids` (§4). `revision` in the
-  handshake says which one the connector was written to; a reader written to an older one still reads it (§1).
-  Couchdog sends a connector only what its revision defines, and a connector sends only what the revision it says
-  defines, fields included. A revision can also ask more of a connector written to
-  it, as revision 5 does, but never of a Couchdog: what any Couchdog sent before is still taken.
+  adds: an optional field, a piece, an enum value, an event type, a catalogue in `ids` (§4). `revision` in the handshake
+  says which one the connector was written to; a reader written to an older one still reads it (§1). Couchdog sends a
+  connector only what its revision defines. A connector doesn't send a field, a value or an event type that a later
+  revision than the one it says adds; other catalogues' ids are passed on all the same (§4). A revision can also ask
+  more of a connector written to it, as revision 5 does, but never of a Couchdog: what any Couchdog sent before is still
+  taken.
 - **Revision 2** adds sources that give a stream Couchdog's own player plays (§6.7): `gives: stream`, a film's or
   episode's `playable`, the play calls, the `reads_ahead` piece, the `playable_changed` event and the errors
   `play_limit` and `not_in_region`; `follow` with absent or empty `seasons` following a show with nothing wanted
@@ -392,10 +393,10 @@ from revision 10; an earlier one may do otherwise.
 - **Answer soon.** Titles that arrive within about a second are shown together, later ones as they come, and after 10 s
   Couchdog stops waiting (§6.5). A short list now is better than a long one later.
 - **Best match first.** A title is *called what was typed* when its `name` has the letters and digits typed in it, in a
-  row, whatever their case, accents, spaces and punctuation; when only two are typed, they must be all of it, but for
-  an article such as "The". Couchdog puts those first, a name that is exactly what was typed before the others, and
-  otherwise keeps each source's order. Where a catalogue of its own has answered, it adds only titles called what was
-  typed. It may show only the first few.
+  row, whatever their case, accents, spaces and punctuation; when only two are typed, they must be all of it, but for an
+  article such as "The". Couchdog puts those first, a name that is exactly what was typed before the others, and
+  otherwise keeps each source's order; with only two typed, it shows no others. Where a catalogue of its own has
+  answered, it adds only titles called what was typed. It may show only the first few.
 - **Every id it knows goes in `ids`** (§4), `tmdb` above all, as the same title found in two places is then shown once.
   Of the titles that come without `tmdb`, Couchdog looks up only the first few called what was typed, by their `imdb` or
   `tvdb`, and leaves out the rest and any it can't place. A title is still valid without `tmdb`.

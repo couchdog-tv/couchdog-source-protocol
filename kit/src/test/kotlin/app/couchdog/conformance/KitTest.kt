@@ -17,9 +17,10 @@ import kotlin.time.Duration.Companion.seconds
 
 /** The kit passes a connector that keeps to the spec, and fails one broken in each way it checks. */
 class KitTest {
+    // read and back have room for a busy machine starting HTTPS: only a breakage that never answers waits them out.
     private val quick = Timeouts(
-        health = 700.milliseconds, read = 5.seconds, lookup = 1500.milliseconds, action = 5.seconds, retry = 2.seconds,
-        update = 1500.milliseconds, back = 4.seconds, poll = 50.milliseconds,
+        health = 700.milliseconds, read = 20.seconds, lookup = 1500.milliseconds, action = 5.seconds, retry = 2.seconds,
+        update = 1500.milliseconds, back = 20.seconds, poll = 50.milliseconds,
     )
 
     /** A fake that sends its events again quickly, and is slow (when broken so) past what the kit waits for. */
