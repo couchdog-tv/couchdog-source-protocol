@@ -290,6 +290,15 @@ internal class Reads(
         }
     }
 
+    /** When what `lookup` [found] came out (§6.2, revision 10): a film's `released`, a show's `firstAired`, neither before. */
+    private fun Checking.datesOf(found: List<JsonObject>) {
+        for (f in found) for (date in listOf("released", "firstAired").filter { f[it] != null }) {
+            val name = f.string("name")
+            expect(revision >= 10) { "$name has $date, and it's written to revision $revision: it comes in revision 10, and a connector doesn't send what a later revision than the one it says adds (§3)" }
+            expect(date == if (f.string("kind") == "movie") "released" else "firstAired") { "$name, a ${f.string("kind")}, has $date: a film's date is released, a show's firstAired" }
+        }
+    }
+
     private fun pieces(samples: List<JsonObject>) {
         val has = source.pieces
         val first = samples.firstOrNull()
@@ -300,14 +309,16 @@ internal class Reads(
         if ("changes_quality" in has) report.check(id("qualities"), "§6.2 changes_quality", "GET qualities") {
             validObject(get("qualities"), "calls.json#/\$defs/Qualities")
         }
-        if ("finds_titles" in has) report.check(id("lookup"), "§6.2 finds_titles", "GET lookup?q=&kind=: titles found by name") {
+        if ("finds_titles" in has) report.check(id("lookup"), "§6.2 finds_titles", "GET lookup?q=&kind=: titles found by name, any date a film's released or a show's firstAired; from revision 10, within 10 s") {
             val name = first?.obj("description")?.string("name") ?: "the"
-            val found = validObject(get("lookup", "q" to name, "kind" to source.kind), "calls.json#/\$defs/FoundList").objects("titles")
+            val answer = get("lookup", "q" to name, "kind" to source.kind, timeout = if (revision >= 10) timeouts.lookup else timeouts.read)
+            val found = validObject(answer, "calls.json#/\$defs/FoundList").objects("titles")
             for (f in found) expect(f.string("kind") == source.kind) { "looking for ${source.kind}s found a ${f.string("kind")}" }
+            datesOf(found)
         }
-        if ("follows_tvdb" in has) report.check(id("lookup-tvdb"), "§6.2 follows_tvdb", "GET lookup?tvdb=: a show by TheTVDB's id") {
+        if ("follows_tvdb" in has) report.check(id("lookup-tvdb"), "§6.2 follows_tvdb", "GET lookup?tvdb=: a show by TheTVDB's id, any date its firstAired") {
             val tvdb = samples.firstNotNullOfOrNull { it.stringMap("ids")["tvdb"] } ?: skip("none of the titles read has a tvdb id")
-            validObject(get("lookup", "tvdb" to tvdb), "calls.json#/\$defs/FoundList")
+            datesOf(validObject(get("lookup", "tvdb" to tvdb), "calls.json#/\$defs/FoundList").objects("titles"))
         }
         val unlisted = UNSUPPORTED_READS.filterKeys { it !in has }
         report.check(id("unsupported"), "§6.2", "Reads of pieces it doesn't list answer unsupported") {

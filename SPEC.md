@@ -66,10 +66,12 @@ a connector is recognised on the network. It says nothing secret. Answer: `hands
   `/couchdog/v<n>/`. A new major is for a change that breaks a reader: a field changing meaning, or something required
   going. **Both sides keep speaking the previous major for six months** after the next is published.
 - Within a major, the spec has **revisions** (1, 2, …), each published with its schemas (tagged `v1.r<n>`). A revision
-  adds: an optional field, a piece, an enum value, an event type, a catalogue in `ids` (§4). `revision` in the
-  handshake says which one the connector was written to; a reader written to an older one still reads it (§1).
-  Couchdog sends a connector only what its revision defines. A revision can also ask more of a connector written to
-  it, as revision 5 does, but never of a Couchdog: what any Couchdog sent before is still taken.
+  adds: an optional field, a piece, an enum value, an event type, a catalogue in `ids` (§4). `revision` in the handshake
+  says which one the connector was written to; a reader written to an older one still reads it (§1). Couchdog sends a
+  connector only what its revision defines. A connector doesn't send a field, a value or an event type that a later
+  revision than the one it says adds; other catalogues' ids are passed on all the same (§4). A revision can also ask
+  more of a connector written to it, as revision 5 does, but never of a Couchdog: what any Couchdog sent before is still
+  taken.
 - **Revision 2** adds sources that give a stream Couchdog's own player plays (§6.7): `gives: stream`, a film's or
   episode's `playable`, the play calls, the `reads_ahead` piece, the `playable_changed` event and the errors
   `play_limit` and `not_in_region`; `follow` with absent or empty `seasons` following a show with nothing wanted
@@ -101,6 +103,9 @@ a connector is recognised on the network. It says nothing secret. Answer: `hands
   takes one tap. A Couchdog before revision 8 never asks, and pairs with the code from the page as before.
 - **Revision 9** adds the second default port pair, 8810 and 8811 (§5), and asks of a connector written to it that a
   delete stops the title's downloads (§6.2). A Couchdog before revision 9 looks only at 8789 and 8790.
+- **Revision 10** adds when a title came out to what `lookup` finds (§6.2): `released` and `firstAired`; and says how
+  Couchdog uses the answer, and asks a connector written to it to answer a search within 10 s (§6.5). A Couchdog
+  before revision 10 ignores the dates (§1).
 - **Older Couchdogs**: a Couchdog names in its pairing request only the sources it will use, and the connector answers
   only those (§5). A revision-1 Couchdog never names a stream source (a `gives` it doesn't know isn't used, §1), so it
   never sees `"roots": []`.
@@ -382,6 +387,26 @@ with `tvdb`, `follows_tvdb`'s. `follow`'s `seasons` are the ones wanted, a list 
 followed with nothing wanted, and a show already followed keeps what it wants (nothing is unwanted); to a revision-1
 connector, Couchdog sends `seasons: []` explicitly.
 
+**Finding titles** (`lookup` with `q`). A person is typing: Couchdog asks at each pause, every source that finds titles
+at once, beside a catalogue of its own when it has one, and shows what each finds as it comes. Couchdog's side here is
+from revision 10; an earlier one may do otherwise.
+- **Answer soon.** Titles that arrive within about a second are shown together, later ones as they come, and after 10 s
+  Couchdog stops waiting (§6.5). A short list now is better than a long one later.
+- **Best match first.** A title is *called what was typed* when its `name` has the letters and digits typed in it, in a
+  row, whatever their case, accents, spaces and punctuation; when only two are typed, they must be all of it, but for an
+  article such as "The". Couchdog puts those first, a name that is exactly what was typed before the others, and
+  otherwise keeps each source's order; with only two typed, it shows no others. Where a catalogue of its own has
+  answered, it adds only titles called what was typed. It may show only the first few.
+- **Every id it knows goes in `ids`** (§4), `tmdb` above all, as the same title found in two places is then shown once.
+  Of the titles that come without `tmdb`, Couchdog looks up only the first few called what was typed, by their `imdb` or
+  `tvdb`, and leaves out the rest and any it can't place. A title is still valid without `tmdb`.
+
+**When a title came out** (revision 10), in what `lookup` answers to `q` and to `tvdb` alike, as a date (§1): `released`
+for a film, the first day it could be seen anywhere, in cinemas or at home; `firstAired` for a show, its first
+episode's. A day still to come is sent too: by it, Couchdog says a title isn't out yet. Both are optional. Send `year`
+whenever it's known, beside a date too; when only the year is known, send it alone, never a made-up day. A title with
+neither is taken as not out yet, as an announced one is.
+
 **A delete stops the downloads** (revision 9, asked of a connector written to it). `DELETE titles/{id}` also stops
 whatever the source is still downloading for that title, and `DELETE titles/{id}/seasons/{n}` whatever it is still
 downloading for that season, so nothing keeps downloading (using disk and the download service's connections) for
@@ -461,7 +486,9 @@ kept under the key.
 
 ### 6.5 Timeouts
 
-Couchdog waits 5 s for `health`, 30 s for other reads and 2 minutes for actions. An action that runs on (a search)
+Couchdog waits 5 s for `health`, 10 s for `lookup` with `q` (someone is waiting), 30 s for other reads and 2 minutes
+for actions. The 10 s is a Couchdog's from revision 10, and it waits no longer for a connector written to an earlier
+revision: that one still keeps to its own, but what it finds later isn't shown. An action that runs on (a search)
 answers once it has started. `POST /couchdog/v1/update` (§9) is answered within 30 s: it never waits for a download.
 
 ### 6.6 Errors

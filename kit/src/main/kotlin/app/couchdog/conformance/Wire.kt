@@ -30,6 +30,8 @@ import kotlin.time.Duration.Companion.seconds
 data class Timeouts(
     val health: Duration = 5.seconds,
     val read: Duration = 30.seconds,
+    /** `lookup` with `q`, from revision 10. */
+    val lookup: Duration = 10.seconds,
     val action: Duration = 120.seconds,
     /** How long a connector may take to send its events again after a failed delivery (spec §7: within a minute). */
     val retry: Duration = 70.seconds,
