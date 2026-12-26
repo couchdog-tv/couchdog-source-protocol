@@ -299,6 +299,13 @@ class KitTest {
     }
 
     @Test
+    fun `a wrong date fails the lookup by TheTVDB's id too`() {
+        for (breakage in listOf(Breakage.LOOKUP_DATE_OF_THE_OTHER, Breakage.LOOKUP_DATES_REVISION_9)) {
+            assertEquals(listOf(Outcome.FAIL), run(fake(setOf(breakage))).outcome("shows.lookup-tvdb"), breakage.flag)
+        }
+    }
+
+    @Test
     fun `a connector at revision 7 lists its shows' queue items, and a revision-6 one isn't held to them`() {
         val current = run(fake())
         assertEquals(0, current.failed, current.results.filter { it.outcome == Outcome.FAIL }.toString())

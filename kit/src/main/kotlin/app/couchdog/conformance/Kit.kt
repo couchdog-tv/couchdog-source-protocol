@@ -526,6 +526,7 @@ class Kit(private val options: Options, private val report: Report) {
         val NOT_CHECKED = listOf(
             "finding connectors: their default ports (8789 and 8790, 8810 and 8811) and mDNS advertising (§5); the kit is given the address",
             "a season's delete stopping its downloads, and one that stops what a pack held of other seasons: the kit deletes only the title it got, and only when it found a download in flight (§6.2)",
+            "that what a lookup finds says when it came out, which is optional, and that the day is right; the order it's in, and that ids has every id the source knows (§6.2)",
             "the actions that need a download in flight or files to act on: replace, delete-files, fix and follow (§6.2)",
             "controls_downloads: never sent, since a connector that mistook its item would pause every download; and fix and control on the items a status lists, which act on downloads in flight (§6.2, §6.3)",
             "which statuses list queue items, their ids the same in stuck events, and what paused says: the kit can't see the source's queue (§6.3)",

@@ -222,7 +222,7 @@ enum class Breakage(
     ITEMS_REVISION_6("items-revision-6", "downloads.items", "its statuses list queue items, and it says revision 6"),
     SLOW_LOOKUP("slow-lookup", "lookup", "lookup takes longer than 10 s"),
     LOOKUP_DATES_REVISION_9("lookup-dates-revision-9", "lookup", "what lookup finds says when it came out, and it says revision 9"),
-    LOOKUP_DATE_OF_THE_OTHER("lookup-date-of-the-other", "lookup", "a film lookup finds has firstAired, a show's date"),
+    LOOKUP_DATE_OF_THE_OTHER("lookup-date-of-the-other", "lookup", "a film lookup finds has firstAired, and a show released: each the other's date"),
 }
 
 /**

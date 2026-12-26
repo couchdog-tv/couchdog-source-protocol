@@ -55,9 +55,9 @@ from elsewhere, and its page may give each visitor a code of their own: the kit 
 not the one it was given. One that gives a code on request (`pairing.on_request`, revision 8) is asked for one, which
 must be a code and until when, and asked again with a body that isn't JSON, which it must refuse.
 
-What a source finds by name (`finds_titles`) must come within 10 s, as someone is waiting, and say when a title came out
-as its kind does, a film's `released` or a show's `firstAired` (revision 10). None is asked of a connector written to an
-earlier revision, which sends no such date.
+What a source finds by name (`finds_titles`) must come within 10 s when it's written to revision 10, as someone is
+waiting; an earlier one has 30 s. A date it says a title came out must be of the title's kind, a film's `released` or a
+show's `firstAired`, and only from revision 10. Saying one is optional, so the kit passes a source that never does.
 
 **Over HTTPS**, a certificate valid for the connector's name by this machine's certificate authorities is checked by
 that name, with nothing pinned and no `--check` (revision 6); any other is pinned after its check.
