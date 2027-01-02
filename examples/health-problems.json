@@ -1,0 +1,41 @@
+{
+ "$schema": "calls.json#/$defs/Health",
+ "state": "problems",
+ "said": [
+  "The provider refused the password.",
+  "The index didn't answer. Trying again in 3 minutes."
+ ],
+ "problems": [
+  {
+   "id": "provider-password",
+   "said": "The provider refused the password.",
+   "action": {
+    "label": "Check the account",
+    "page": "/setup#provider"
+   }
+  },
+  {
+   "id": "index-away",
+   "said": "The index didn't answer. Trying again in 3 minutes.",
+   "retrying": true
+  }
+ ],
+ "folders": {
+  "titles": [
+   {
+    "kind": "movie",
+    "path": "D:\\Movies"
+   }
+  ],
+  "skip": [
+   "D:\\Example connector downloads"
+  ],
+  "change": {
+   "page": "/folders"
+  }
+ },
+ "eventsSent": {
+  "films-2027-01-01": 46
+ },
+ "reachesCouchdog": true
+}

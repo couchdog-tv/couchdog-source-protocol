@@ -101,7 +101,13 @@ class Kit(private val options: Options, private val report: Report) {
             val handshake = meet()
             couchdog = startStandIn()
             val paired = pair(handshake)
-            for (source in paired) Reads(wire, token!!, source, options, report, revision).run()
+            val pages = pages(handshake.obj("pairing"))
+            for (source in paired) Reads(wire, token!!, source, options, report, revision, pages).run()
+            report.section("Its sources together (§8)")
+            sharedProblems(report, revision, paired) {
+                wire.call("GET", "/couchdog/v1/sources/${it.sourceId}/health", timeouts.health, token = token).json as? JsonObject
+            }
+            FoldersCall(wire, token!!, paired, options, report, revision).run()
             if (read) ReadEvents(wire, token!!, paired, standIn, options, report).run() else Events(wire, token!!, paired, standIn, couchdog!!.address, options, report).run()
             Actions(wire, token!!, paired, options, report, revision).run()
             // Last before its tokens: with --may-update, the connector restarts.
@@ -286,16 +292,44 @@ class Kit(private val options: Options, private val report: Report) {
         }
         // Its code is used up, and its events are going to 192.0.2.1: nothing after can be judged (the pairing is undone).
         if (pairedElsewhere) throw Stop("it paired with a Couchdog on another host; run the kit again with the code it shows now")
+        // The folders it named when Couchdog had none of them (§5, revision 11).
+        var mismatch: JsonObject? = null
+        val filesSomewhere = gives.values.any { it != STREAM }
+        // From revision 11 the one wrong code comes with folders Couchdog doesn't have, so it's seen to name none, and the
+        // connector counts one fewer against its code. Before, which of the two it's refused for wasn't said.
+        val both = revision >= HEALTH_REVISION && filesSomewhere
+        var refusedCode: Answer? = null
         val wrong = ((code.toIntOrNull() ?: 0) + 1).mod(1_000_000).toString().padStart(6, '0')
         report.check("pairing.wrong-code", "§5", "A wrong code is refused") {
-            refused(post(request(wrong, keys)), "wrong_code")
+            val answer = post(request(wrong, keys, roots = if (both) NOWHERE else options.roots))
+            refusedCode = answer
+            refused(answer, "wrong_code")
         }
         report.check("pairing.unknown-source", "§5", "A source it doesn't have is refused, without using the code up") {
             refused(post(request(code, keys + "couchdog-kit-nowhere")), "unknown_source")
         }
         report.check("pairing.path-mismatch", "§5", "Folders outside Couchdog's roots are refused, without using the code up") {
-            if (gives.values.all { it == STREAM }) skip("its sources all give streams, with no folders to be outside Couchdog's roots (§5)")
-            refused(post(request(code, keys, roots = listOf("/couchdog-kit-nowhere"))), "path_mismatch")
+            if (!filesSomewhere) skip("its sources all give streams, with no folders to be outside Couchdog's roots (§5)")
+            val answer = post(request(code, keys, roots = NOWHERE))
+            mismatch = answer.json as? JsonObject
+            refused(answer, "path_mismatch")
+        }
+        report.check("pairing.folders-after-code", "§5", "A wrong code with folders outside Couchdog's roots is refused as a wrong code, naming no folder") {
+            if (revision < HEALTH_REVISION) skip("it's written to revision $revision, before a refusal names folders (revision $HEALTH_REVISION)")
+            if (!filesSomewhere) skip("its sources all give streams, with no folders to name (§5)")
+            val answer = refusedCode ?: skip("a wrong code wasn't answered")
+            expect((answer.json as? JsonObject)?.get("folders") == null) { "$answer, naming its folders to someone without the code" }
+            refused(answer, "wrong_code")
+        }
+        report.check("pairing.folders-had", "§5", "Refused with Couchdog having one of its folders, it names only the others") {
+            val named = mismatch?.obj("folders")?.objects("titles") ?: skip("its path_mismatch has no folders, which is optional")
+            val mapped = named.filter { it.boolean("unmapped") != true }.map { it.string("path")!! }.distinct()
+            val had = mapped.firstOrNull { one -> mapped.any { !isPathIn(it, one) } } ?: skip("it named $mapped, with none outside the first for Couchdog not to have")
+            val answer = post(request(code, keys, roots = listOf(had)))
+            refused(answer, "path_mismatch")
+            val now = (answer.json as? JsonObject)?.obj("folders")?.objects("titles").orEmpty().filter { it.boolean("unmapped") != true }.map { it.string("path")!! }
+            for (path in now) expect(!isPathIn(path, had)) { "it named $path with Couchdog having $had: only folders Couchdog doesn't have are named" }
+            for (path in mapped.filter { !isPathIn(it, had) }) expect(now.any { samePath(it, path) }) { "with Couchdog having only $had it named $now, and not $path: every missing folder is named" }
         }
         val asked = request(code, keys)
         val answer = report.check("pairing.pairs", "§5", "The code pairs it: a token, and for each source a stream and its folders") {
@@ -337,6 +371,23 @@ class Kit(private val options: Options, private val report: Report) {
         streamSources = answer.objects("sources").filter { gives[it.string("key")] == STREAM }.map { sourceIdOf(it.string("key")!!) }.toSet()
         standIn.catchUp = ::catchUp
 
+        report.check("pairing.folders", "§5", "Its refusal of folders outside Couchdog's roots names every one, with its kind") {
+            val folders = mismatch?.obj("folders") ?: skip("its path_mismatch has no folders, which is optional")
+            comesIn("folders", revision)
+            val kinds = sources.associate { it.string("key") to it.string("kind") }
+            val named = folders.objects("titles").groupBy({ it.string("kind") }, { it.string("path") })
+            val has = answer.objects("sources").flatMap { s -> s.strings("roots").map { kinds[s.string("key")] to it } }.groupBy({ it.first }, { it.second })
+            // By how many: one it can't map into Couchdog's space is named as the connector sees it.
+            for ((kind, roots) in has) expect(named[kind].orEmpty().toSet().size >= roots.toSet().size) {
+                "it paired with ${roots.toSet()} for its ${kind}s, and with Couchdog having none of them it named ${named[kind].orEmpty()}: every missing folder is named"
+            }
+            val said = mismatch?.string("said").orEmpty()
+            for (path in folders.objects("titles").map { it.string("path")!! }) expect(path in said) {
+                "it said \"$said\", without $path: said names every folder too, for a Couchdog before revision 11"
+            }
+            foldersHold(folders)
+            with(pages(handshake.obj("pairing"))) { changes(folders) }
+        }
         report.check("pairing.answer-lost", "§5", "The same request again (an answer that was lost) gets the same answer") {
             val again = validObject(post(asked), "pairing.json#/\$defs/Answer")
             expect(again.string("token") == answer.string("token")) { "another token" }
@@ -389,16 +440,27 @@ class Kit(private val options: Options, private val report: Report) {
         }
     }
 
+    /** One of the connector's [page]s on [host], where its handshake's [pairing] says they are (§5). */
+    private fun pageAt(pairing: JsonObject?, page: String, host: String): URI {
+        val own = URI(address)
+        val https = pairing?.boolean("tls") ?: own.scheme.equals("https", ignoreCase = true)
+        val port = pairing?.int("port") ?: own.port.takeIf { it != -1 } ?: if (own.scheme.equals("https", ignoreCase = true)) 443 else 80
+        return URI("${if (https) "https" else "http"}://$host:$port${asRequested(page)}")
+    }
+
+    /** Whether the kit is where the household would open its pages from; one whose events are read may show them to anyone. */
+    private fun asTheHousehold(): Boolean =
+        read || isPrivate(InetAddress.getByName(localAddressToward(URI(address).host.removeSurrounding("[", "]"))))
+
+    private fun pages(pairing: JsonObject?) = Pages(wire, timeouts, { pageAt(pairing, it, URI(address).host) }, asTheHousehold(), report)
+
     private fun pairingPage(pairing: JsonObject?, code: String) {
         report.check("pairing.page", "§5", "Its pairing page shows the code to the household") {
             if (revision < 5 || pairing == null) skip("it's written to revision $revision, before the pairing page (revision 5)")
             val own = URI(address)
-            val https = pairing.boolean("tls") ?: own.scheme.equals("https", ignoreCase = true)
-            val port = pairing.int("port") ?: own.port.takeIf { it != -1 } ?: if (own.scheme.equals("https", ignoreCase = true)) 443 else 80
-            fun at(host: String) = URI("${if (https) "https" else "http"}://$host:$port${pairing.string("page")}")
+            fun at(host: String) = pageAt(pairing, pairing.string("page")!!, host)
             val host = own.host.removeSurrounding("[", "]")
-            val from = InetAddress.getByName(localAddressToward(host))
-            if (!isPrivate(from) && !read) skip("the kit reaches it from ${from.hostAddress}, not a private network or a tailnet, so it isn't where the household would open ${at(own.host)}")
+            if (!asTheHousehold()) skip("the kit doesn't reach it from a private network or a tailnet, so it isn't where the household would open ${at(own.host)}")
 
             fun shows(start: URI) {
                 var page = start
@@ -506,7 +568,7 @@ class Kit(private val options: Options, private val report: Report) {
 
     companion object {
         /** The revision of the spec this kit checks (§3). */
-        const val REVISION = 10
+        const val REVISION = 11
 
         /** How many redirects that keep its pairing page the kit follows (a slash added, http to https). */
         private const val MAX_PAGE_HOPS = 3
@@ -527,6 +589,9 @@ class Kit(private val options: Options, private val report: Report) {
             "finding connectors: their default ports (8789 and 8790, 8810 and 8811) and mDNS advertising (§5); the kit is given the address",
             "a season's delete stopping its downloads, and one that stops what a pack held of other seasons: the kit deletes only the title it got, and only when it found a download in flight (§6.2)",
             "that what a lookup finds says when it came out, which is optional, and that the day is right; the order it's in, and that ids has every id the source knows (§6.2)",
+            "a problem's id staying the same while it lasts and when it comes back, one id for what two sources share (only that one id is the same in both), retrying left out once it has gone on too long, needs_setup said while something else is wrong, and a page changing nothing by being opened, or redirecting only to its sign-in (§8)",
+            "that a path_mismatch and health name folders at all, which is optional; that a folder it couldn't map says so; that what it says to skip is written by the connector itself, and is all there is; and new titles going on where Couchdog looks until it has a new folder (§5)",
+            "a first read moving on and ending: the kit reads how far it has got once (§8)",
             "the actions that need a download in flight or files to act on: replace, delete-files, fix and follow (§6.2)",
             "controls_downloads: never sent, since a connector that mistook its item would pause every download; and fix and control on the items a status lists, which act on downloads in flight (§6.2, §6.3)",
             "which statuses list queue items, their ids the same in stuck events, and what paused says: the kit can't see the source's queue (§6.3)",
@@ -554,23 +619,48 @@ class Kit(private val options: Options, private val report: Report) {
 /** The kit can't judge this connector (it's newer than the kit), or made a mistake of its own: the run exits 2. */
 class CannotRun(message: String) : Stop(message)
 /**
- * Whether a pairing page's [html] shows [code] as text (§5): tags and spaces may stand between its digits, and what a
- * script or style holds doesn't count; no part of a longer number.
+ * [page] (a path, its query and fragment) as it's asked for: its fragment stays with whoever opens it, and what a URL
+ * doesn't allow as it stands (`|`, `{`, a `%` on its own) is escaped, as a browser would or may.
  */
-internal fun showsCode(html: String, code: String): Boolean {
-    val spaced = code.toList().joinToString("[\\s\\p{Z}]*") { Regex.escape("$it") }
-    return Regex("(?<!\\d)$spaced(?!\\d)").containsMatchIn(pageText(html))
+internal fun asRequested(page: String): String {
+    val sent = page.substringBefore('#')
+    return buildString {
+        sent.forEachIndexed { i, c ->
+            val escape = c == '%' && ESCAPED.matchAt(sent, i) != null
+            if (escape || c.isLetterOrDigit() && c.code < 128 || c in "-._~:/?@!$&'()*+,;=") append(c) else append("%%%02X".format(c.code))
+        }
+    }
 }
 
-/** Whether a pairing page's [html] shows some 6-digit code as text, as [showsCode] reads it. */
-internal fun showsAnyCode(html: String): Boolean =
-    Regex("(?<!\\d)\\d(?:[\\s\\p{Z}]*\\d){5}(?!\\d)").containsMatchIn(pageText(html))
+private val ESCAPED = Regex("%[0-9A-Fa-f]{2}")
 
-/** A page's text as a person reads it: no tags, nothing a script or style holds, its spaces' entities as spaces. */
+/**
+ * Whether a pairing page's [html] shows [code] as text (§5): tags and spaces may stand between its digits, and one dash
+ * in the middle; what a script or style holds doesn't count; no part of a longer number, or of a longer run of digits
+ * and dashes such as a phone number.
+ */
+internal fun showsCode(html: String, code: String): Boolean =
+    shownCode(code.map { Regex.escape("$it") }).containsMatchIn(pageText(html))
+
+/** Whether a pairing page's [html] shows some 6-digit code as text, as [showsCode] reads it. */
+internal fun showsAnyCode(html: String): Boolean = shownCode(List(6) { "\\d" }).containsMatchIn(pageText(html))
+
+/** A hyphen, and what looks like one: the Unicode hyphen, the non-breaking one and the en dash. */
+private const val DASH = "[-\u2010\u2011\u2013]"
+
+/** The six [digits] of a code, each a pattern, as a page may show them. */
+private fun shownCode(digits: List<String>): Regex {
+    val space = "[\\s\\p{Z}]*"
+    val (first, last) = digits.chunked(3) { it.joinToString(space) }
+    return Regex("(?<!\\d$DASH?)$first(?:$space|$DASH)$last(?!$DASH?\\d)")
+}
+
+/** A page's text as a person reads it: no tags, nothing a script or style holds, its spaces' and dashes' entities as those. */
 private fun pageText(html: String) = html
     .replace(Regex("(?is)<(script|style)\\b.*?</\\1\\s*>"), " ")
     .replace(Regex("<[^>]*>"), "")
     .replace(Regex("&(?:nbsp|#160|#x[aA]0|#8239|#x202[fF]|#8201|#x2009|thinsp);"), " ")
+    .replace(Regex("&(?:#45|#x2[dD]|hyphen|dash|#8208|#x2010|#8209|#x2011|ndash|#8211|#x2013);"), "-")
 
 /**
  * Whether [address] is where the household reaches a connector from (§5): this machine, a private network (RFC 1918,

@@ -134,6 +134,9 @@ fun isPathIn(path: String, folder: String): Boolean {
     return p.equals(f, ignoreCase = windows) || p.startsWith("$f/", ignoreCase = windows)
 }
 
+/** Whether [a] and [b] are one folder, as Couchdog compares them. */
+fun samePath(a: String, b: String): Boolean = isPathIn(a, b) && isPathIn(b, a)
+
 /** A drive's path (`D:\Media`, `D:/Media`) or a share's (`\\nas\media`). */
 fun isWindowsPath(path: String): Boolean =
     (path.length >= 3 && path[0].isLetter() && path[1] == ':' && (path[2] == BACKSLASH || path[2] == '/')) ||

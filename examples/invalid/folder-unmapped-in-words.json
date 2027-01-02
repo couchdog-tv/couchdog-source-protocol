@@ -1,0 +1,13 @@
+{
+ "$schema": "calls.json#/$defs/Health",
+ "state": "fine",
+ "folders": {
+  "titles": [
+   {
+    "kind": "movie",
+    "path": "/data/movies",
+    "unmapped": "yes"
+   }
+  ]
+ }
+}

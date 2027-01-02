@@ -39,6 +39,20 @@ URL = {"type": "string", "format": "uri", "pattern": "^https?://"}
 PLAY_URL = {"type": "string", "format": "uri-reference", "pattern": "^(https?://|/)"}
 TOKEN = {"type": "string", "minLength": 32}
 KEY = {"type": "string", "pattern": "^[a-z0-9-]+$"}
+# A page of the connector's own (SPEC §5): a path on the host Couchdog reached it at, never a whole URL. Printable ASCII
+# with no space or backslash, and no "/" after the first: URL parsers read "//", "/\" and a tab dropped between them as
+# naming a host.
+PAGE = {"type": "string", "pattern": r"^/([!-.0-\[\]-~][!-\[\]-~]*)?$"}
+
+
+def plain(longest):
+    """Text shown as it is (revision 11, SPEC §5, §8): no control characters, and none that turn its direction round."""
+    unseen = "[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]"
+    return {"type": "string", "minLength": 1, "maxLength": longest, "not": {"pattern": unseen}}
+
+
+# A page an action or a folder's change opens (revision 11, SPEC §8).
+ACTION_PAGE = {**PAGE, "maxLength": 2000}
 
 
 # Seasons asked for: their numbers, or (revision 2) "all", every regular season the catalogue lists now.
@@ -128,7 +142,19 @@ types = {
                                 "unsupported", "not_ready", "play_limit", "not_in_region"),
                   "said": S1,
                   # With gone, from GET events (revision 6, SPEC §7): the first event the stream still keeps.
-                  "from": SEQ}, ["error"]),
+                  "from": SEQ,
+                  # With path_mismatch (revision 11, SPEC §5): every folder Couchdog doesn't have.
+                  "folders": {**t("Folders"), "properties": {"titles": {"minItems": 1}}}}, ["error"]),
+    # The connector's folders (revision 11, SPEC §5, §8): those its titles are in, those holding what isn't a title, and
+    # how someone changes them in the connector. An unmapped one is the connector's own view, not in Couchdog's space.
+    "Folder": obj({"kind": t("Kind"), "path": plain(4096), "unmapped": B}, ["kind", "path"]),
+    "Folders": obj({"titles": arr(t("Folder"), maxItems=200), "skip": arr(plain(4096), maxItems=200),
+                    "change": {**obj({"page": ACTION_PAGE, "said": plain(500)}), "anyOf": [{"required": ["page"]}, {"required": ["said"]}]}},
+                   ["titles"]),
+    # Something wrong, and where it's put right (revision 11, SPEC §8).
+    "Problem": obj({"id": {**KEY, "maxLength": 64}, "said": plain(500), "retrying": B,
+                    "action": obj({"label": plain(40), "page": ACTION_PAGE}, ["label", "page"])},
+                   ["id", "said"]),
 }
 
 handshake = obj({
@@ -141,10 +167,9 @@ handshake = obj({
                        ["key", "kind", "name", "speed", "gives"]), minItems=1),
     # What it does about its own updates (revision 4, SPEC §9); absent, nothing.
     "update": enum("reports", "updates_itself"),
-    # Where its pairing code is shown (revision 5, SPEC §5): a path on the host Couchdog reached it at, never a whole
-    # URL. Printable ASCII with no space or backslash, and no "/" after the first: URL parsers read "//", "/\" and a
-    # tab dropped between them as naming a host. At another port or scheme than the address Couchdog called when given.
-    "pairing": obj({"page": {"type": "string", "pattern": r"^/([!-.0-\[\]-~][!-\[\]-~]*)?$"},
+    # Where its pairing code is shown (revision 5, SPEC §5). At another port or scheme than the address Couchdog called
+    # when given.
+    "pairing": obj({"page": PAGE,
                     "port": {"type": "integer", "minimum": 1, "maximum": 65535},
                     "tls": B, "said": S1,
                     # An open connector gives a Couchdog that asks a code of its own (revision 8, SPEC §5).
@@ -168,12 +193,14 @@ pairing = {
         # Couchdog's own revision, from 6 (SPEC §3): an open connector takes no pairing without it.
         "revision": {"type": "integer", "minimum": 6},
         "sources": arr(obj({"key": KEY, "sourceId": KEY, "adopt": B}, ["key", "sourceId"]), minItems=1),
-        "space": obj({"kind": enum("library", "media_server"), "roots": arr(S1, minItems=1)}, ["kind", "roots"]),
+        "space": local("Space"),
     }, ["code", "couchdog", "eventsToken", "sources", "space"]) | {
         # An HTTPS Couchdog sends its certificate's fingerprint, which the connector pins (SPEC §5).
         "if": {"properties": {"couchdog": {"properties": {"address": {"pattern": "^https://"}}}}},
         "then": {"properties": {"couchdog": {"required": ["certificate"]}}},
     },
+    # Couchdog's path space and its root folders there (SPEC §5).
+    "Space": obj({"kind": enum("library", "media_server"), "roots": arr(S1, minItems=1)}, ["kind", "roots"]),
     # POST /couchdog/pair/code (revision 8, SPEC §5): a code asked for by a Couchdog, from an open connector.
     "CodeRequest": obj({"revision": {"type": "integer", "minimum": 8}}, ["revision"]),
     "CodeAnswer": obj({"code": {"type": "string", "pattern": "^[0-9]{6}$"}, "until": TIME}, ["code", "until"]),
@@ -204,7 +231,13 @@ calls = {
     "Disk": obj({"freeBytes": N0, "totalBytes": N0}, ["freeBytes", "totalBytes"]),
     "Imports": obj({"imports": arr(t("Import"))}, ["imports"]),
     "Health": obj({"state": enum("fine", "problems", "cannot_tell", "needs_setup"), "said": arr(S1), "reachesCouchdog": B,
-                   "eventsSent": {"type": "object", "additionalProperties": N0}}, ["state"]),
+                   "eventsSent": {"type": "object", "additionalProperties": N0},
+                   # Revision 11 (SPEC §8): its problems with what to do about each, its folders, and its first read.
+                   "problems": arr(t("Problem"), maxItems=50), "folders": t("Folders"),
+                   "reading": obj({"done": N0, "total": N0}, ["done"])}, ["state"]),
+    # POST /couchdog/v1/folders (revision 11, SPEC §5): Couchdog's folders as they are now, and each source's among them.
+    "FoldersRequest": obj({"space": {"$ref": "pairing.json#/$defs/Space"}}, ["space"]),
+    "FoldersAnswer": obj({"sources": arr(obj({"key": KEY, "roots": arr(S1)}, ["key", "roots"]), minItems=1)}, ["sources"]),
     "UpcomingList": obj({"upcoming": arr(t("Upcoming"))}, ["upcoming"]),
     "Files": obj({"files": arr(t("File"))}, ["files"]),
     "EventPage": obj({"events": arr({"$ref": "events.json#/$defs/Event"}), "next": N0}, ["events"]),

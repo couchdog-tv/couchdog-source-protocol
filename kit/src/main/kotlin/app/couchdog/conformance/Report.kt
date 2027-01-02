@@ -60,6 +60,9 @@ class Report(private val out: (String) -> Unit = ::println) {
     /** Why the kit couldn't judge the connector (too old for it, or a mistake of the kit's own): the run exits 2. */
     var cannotRun: String? = null
 
+    /** The sources whose titles couldn't be checked, their list `not_ready` (§6.1): said beside the summary, so a run without them never reads as a pass. */
+    val titlesNotChecked = mutableListOf<String>()
+
     fun secret(token: String) {
         if (token.isNotEmpty()) secrets += token
     }
@@ -113,7 +116,8 @@ class Report(private val out: (String) -> Unit = ::println) {
     fun summary(): String {
         val passed = results.count { it.outcome == Outcome.PASS }
         val skipped = results.count { it.outcome == Outcome.SKIP }
-        return "$passed passed, $failed failed, $skipped skipped"
+        val unchecked = if (titlesNotChecked.isEmpty()) "" else ". NOT CHECKED, as their list is not_ready: the titles of ${titlesNotChecked.joinToString()}"
+        return "$passed passed, $failed failed, $skipped skipped$unchecked"
     }
 
     fun json(): String = JSON.encodeToString(results.toList())
