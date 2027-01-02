@@ -111,8 +111,8 @@ a connector is recognised on the network. It says nothing secret. Answer: `hands
   `path_mismatch` and those in use in health, with what Couchdog should skip (§5); `POST /couchdog/v1/folders`, by which
   Couchdog tells a paired connector its folders have changed (§5); and `reading`, how far a source's first read of its
   titles has got (§8). Of a connector written to it, it asks that `needs_setup` is said whatever else is wrong (§8), and
-  that a list of titles it's still reading never looks whole (§6.1). A Couchdog before revision 11 ignores the new
-  fields (§1), never makes the call, and goes by `said` as before, which still says everything.
+  that one that lost its titles never gives those it has found again as all there are (§6.1). A Couchdog before revision
+  11 ignores the new fields (§1), never makes the call, and goes by `said` as before, which still says everything.
 - **Older Couchdogs**: a Couchdog names in its pairing request only the sources it will use, and the connector answers
   only those (§5). A revision-1 Couchdog never names a stream source (a `gives` it doesn't know isn't used, §1), so it
   never sees `"roots": []`.
@@ -406,13 +406,13 @@ Under `/couchdog/v1/sources/{sourceId}/`. Schemas: `calls.json` (named below by 
 - **`titles` comes in pages**, in order of id: `after` (an id; none for the first page) and `limit` (default 500, at
   most 1000; a larger one is read as 1000). The answer has `next` (the `after` for the next page) while there are
   more.
-- **A list that isn't all there yet never ends** (revision 11). While a source is reading its titles for the first
-  time, or again after losing what it had (health's `reading`, §8), `GET titles` gives those it has found so far, every
-  page with `next`, and the page after the last of them is `not_ready`; with none found yet, the first page is. So no
-  Couchdog takes it as the whole list. One before revision 11 keeps the titles it had, or has none of them until the
-  list ends. One from revision 11 takes the pages it was given: it adds those titles and removes none. Asked for a
-  title it doesn't know (`GET titles/{id}`, and what's under it), a source that's `reading` answers `not_ready`, never
-  `not_found`, as it may be one it hasn't read yet.
+- **A list never leaves out, as if it were whole, titles it may have given before** (revision 11): a Couchdog takes a list
+  read to its end as all there is, and drops what isn't in it.
+  - **Reading for the first time**, a source lists what it has found so far, and its events say what it finds after (§7).
+    Nothing was given before, so nothing is dropped, and titles appear as they're found in a Couchdog of any revision.
+  - **Having lost what it had**, a source answers `GET titles` with `not_ready` until it has read to the end again, and
+    Couchdog keeps what it knows. So it does for a title it can't find (`GET titles/{id}` and what's under it, `GET
+    titles?ids=` with none of them), never `not_found` or an empty answer: it may be one it hasn't read again.
 - **`imports`**: each entry is one import (a film, or a show's episode), at the time it came in. `since` is inclusive
   (an import at exactly `since` is in the answer) and `until` exclusive. An import's time never changes, and its entry
   here and its `imported` event (§7) carry the same time, to the millisecond: however each is written (§1), they read
@@ -805,12 +805,12 @@ source that sends `folders` sends it in every answer, whatever its `state`: whil
 last knew, and with no folder left, `"titles": []`. A stream source (§6.7) has no `folders`.
 
 **How far a first read has got** (revision 11). `reading`, `{done, total?}`, is there while a source is reading what it
-has for the first time (just installed, its data lost), and gone once it has read it all: a later read, with what the
+has for the first time, or again after losing it, and gone once it has read it all: a later read, with what the
 last one found still there, doesn't say it. `done` is how many it has looked at, whether or not each turned out to be
 one it offers, and `total` how many there are to look at, once it knows. `state` is what it would be without it.
-Meanwhile `GET titles` gives what it has found so far, in a list that never ends (§6.1), and more come as anything new
-does (§7), so a household can pair, and watch what's there, before it's done. Couchdog takes nothing as missing from a
-source that's `reading`, and reads the list again once it isn't.
+For the first time, `GET titles` meanwhile gives what it has found so far and more come as anything new does (§7), so a
+household can pair, and watch what's there, before it's done; after losing what it had, it's `not_ready` (§6.1).
+Couchdog takes nothing as missing from a source that's `reading`, and reads the list again once it isn't.
 
 ## 9. Updating a connector (revision 4)
 

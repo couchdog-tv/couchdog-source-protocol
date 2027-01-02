@@ -24,8 +24,8 @@ internal class Streams(
     private val report: Report,
     /** The revision the connector says it's written to (§3): from 3, a playable's credit and licence are on both sides. */
     private val revision: Int,
-    /** It's still reading its titles, so what it doesn't know is not_ready (§6.1, revision 11). */
-    private val unfinished: Boolean,
+    /** It lost the titles it had, so one it doesn't know may be not_ready (§6.1). */
+    private val lost: Boolean,
 ) {
     private val timeouts = options.timeouts
     private val root = "/couchdog/v1/sources/${source.sourceId}/"
@@ -93,7 +93,7 @@ internal class Streams(
         report.check(id("streams.film.none"), "§6.7", "The play of a film without a playable, and of a title it doesn't have, is not_found") {
             films.firstOrNull { it.obj("playable") == null }?.let { t -> each { refused(get("titles/${t.int("id")}/play"), "not_found") } }
             val have = titles.orEmpty().map { it.int("id")!! }.toSet()
-            each { refused(get("titles/${absent(have)}/play"), "not_found", *(if (unfinished) arrayOf("not_ready") else emptyArray())) }
+            each { refused(get("titles/${absent(have)}/play"), "not_found", *(if (lost) arrayOf("not_ready") else emptyArray())) }
         }
     }
 
@@ -137,7 +137,7 @@ internal class Streams(
         }
         report.check(id("streams.episode.none"), "§6.7", "The play of an episode without a playable, and of an episode it doesn't have, is not_found") {
             read.firstOrNull { it.obj("playable") == null }?.let { e -> each { refused(get("episodes/${e.int("id")}/play"), "not_found") } }
-            each { refused(get("episodes/${absent(read.map { it.int("id")!! }.toSet())}/play"), "not_found", *(if (unfinished) arrayOf("not_ready") else emptyArray())) }
+            each { refused(get("episodes/${absent(read.map { it.int("id")!! }.toSet())}/play"), "not_found", *(if (lost) arrayOf("not_ready") else emptyArray())) }
         }
     }
 

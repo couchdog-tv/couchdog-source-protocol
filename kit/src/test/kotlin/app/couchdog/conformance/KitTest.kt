@@ -45,6 +45,7 @@ class KitTest {
         progressWithoutItems: Boolean = false,
         problems: Boolean = false,
         reading: Boolean = false,
+        lost: Boolean = false,
         unmapped: String? = null,
         fixPage: String = "/fix",
         fixRedirect: String? = null,
@@ -54,7 +55,7 @@ class KitTest {
         needsSetup = needsSetup, update = update, behind = behind, updateTakes = 300.milliseconds, restartTakes = 200.milliseconds,
         downloadStartsAgain = downloadStartsAgain, cannotReadReleases = cannotReadReleases, pageSignIn = pageSignIn, pageOwnPort = pageOwnPort,
         events = events, eachVisitor = eachVisitor, progressWithoutItems = progressWithoutItems,
-        problems = problems, reading = reading, unmapped = unmapped, fixPage = fixPage, fixRedirect = fixRedirect,
+        problems = problems, reading = reading, lost = lost, unmapped = unmapped, fixPage = fixPage, fixRedirect = fixRedirect,
     )
 
     /** A run that may ask the connector to update itself (§9). */
@@ -408,11 +409,23 @@ class KitTest {
     }
 
     @Test
-    fun `a connector still reading its titles passes, its list of them never ending`() {
-        val report = run(fake(reading = true), options = noActing)
-        assertEquals(0, report.failed, report.results.filter { it.outcome == Outcome.FAIL }.toString())
-        for (id in listOf("films.titles.all", "shows.titles.pages", "films.titles.limit", "films.title.not-found", "shows.episodes", "films.health.reading")) {
-            assertEquals(listOf(Outcome.PASS), report.outcome(id), id)
+    fun `a connector reading its titles for the first time passes, listing what it has found so far, one found as it's asked`() {
+        for (revision in listOf(8, Kit.REVISION)) {
+            val report = run(fake(reading = true, revision = revision), options = noActing)
+            assertEquals(0, report.failed, report.results.filter { it.outcome == Outcome.FAIL }.toString())
+            for (id in listOf("films.titles.all", "shows.titles.pages", "films.titles.limit", "films.title.not-found", "shows.episodes")) {
+                assertEquals(listOf(Outcome.PASS), report.outcome(id), id)
+            }
+        }
+    }
+
+    @Test
+    fun `a connector that lost its titles passes, its list not ready and its titles' checks skipped`() {
+        for (revision in listOf(8, Kit.REVISION)) for (streams in listOf(false, true)) {
+            val report = run(fake(lost = true, revision = revision, streams = streams, library = !streams), options = noActing)
+            assertEquals(0, report.failed, report.results.filter { it.outcome == Outcome.FAIL }.toString())
+            assertEquals(setOf(Outcome.SKIP), (report.outcome("titles.all") + report.outcome("titles.pages")).toSet())
+            assertEquals(setOf(Outcome.PASS), report.outcome("title.not-found").toSet())
         }
     }
 
@@ -588,7 +601,7 @@ class KitTest {
             breakage.streams -> fake(setOf(breakage), streams = true, library = false)
             breakage.reads -> reader(setOf(breakage))
             breakage.problems -> fake(setOf(breakage), problems = true)
-            breakage.reading -> fake(setOf(breakage), reading = true)
+            breakage.reading -> fake(setOf(breakage), lost = true)
             // A gone comes only from events it no longer keeps.
             breakage == Breakage.GONE_WITHOUT_FROM -> fake(setOf(breakage), pruned = 30, eventsAge = 8.days)
             else -> fake(setOf(breakage))

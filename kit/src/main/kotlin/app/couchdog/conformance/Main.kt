@@ -40,13 +40,14 @@ takes its events with a stand-in Couchdog, and unpairs.
 
   Exits 0 when every check passed, 1 when one failed, 2 when the kit couldn't run.
 
-  couchdog-conformance fake-source [--port 8789, or 8790 with --https] [--https] [--streams] [--read] [--problems] [--reading]
+  couchdog-conformance fake-source [--port 8789, or 8790 with --https] [--https] [--streams] [--read] [--problems] [--reading] [--lost]
       [--break NAME,...]
 
     A fake connector that passes, or with --break fails in one way (to see what a failure looks like).
     --streams adds two sources that give a stream (revision 2), as a stream breakage does.
     --read has its events read, not sent, and its page give each visitor a code (revision 6), as a read breakage does.
-    --problems has things wrong in its health, with pages to put them right (revision 11); --reading, a first read under way.
+    --problems has things wrong in its health, with pages to put them right (revision 11); --reading, a first read under way;
+    --lost, its titles lost and being read again, so its list isn't ready.
     The breakages:
     ${"$"}BREAKAGES
 """
@@ -117,7 +118,7 @@ fun main(args: Array<String>) {
 }
 
 private fun fakeSource(args: List<String>) {
-    val flags = parse(args, switches = setOf("https", "streams", "read", "problems", "reading"), values = setOf("port", "break")) ?: run {
+    val flags = parse(args, switches = setOf("https", "streams", "read", "problems", "reading", "lost"), values = setOf("port", "break")) ?: run {
         System.err.println(usage())
         exitProcess(2)
     }
@@ -129,7 +130,7 @@ private fun fakeSource(args: List<String>) {
     }.orEmpty().toSet()
     val read = "read" in flags || breakages.any { it.reads }
     val fake = FakeSource(breakages, streams = "streams" in flags || breakages.any { it.streams }, events = if (read) "read" else null, eachVisitor = read,
-        problems = "problems" in flags || breakages.any { it.problems }, reading = "reading" in flags || breakages.any { it.reading })
+        problems = "problems" in flags || breakages.any { it.problems }, reading = "reading" in flags, lost = "lost" in flags || breakages.any { it.reading })
     val started = fake.start(port = flags["port"]?.toIntOrNull() ?: if ("https" in flags) 8790 else 8789, https = "https" in flags, host = "0.0.0.0")
     println("Fake connector at ${started.address}${if (breakages.isEmpty()) "" else ", broken: ${breakages.joinToString { it.flag }}"}")
     started.check?.let { println("Certificate check: $it") }

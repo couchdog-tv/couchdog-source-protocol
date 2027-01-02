@@ -99,7 +99,7 @@ enum class Breakage(
     val reads: Boolean = false,
     /** Broken in what its health says of its problems (revision 11, §8): met by a fake with `problems`. */
     val problems: Boolean = false,
-    /** Broken in its first read of its titles (revision 11, §6.1): met by a fake still [reading]. */
+    /** Broken in reading its titles again, having lost them (revision 11, §6.1): met by a fake that `lost` them. */
     val reading: Boolean = false,
 ) {
     HANDSHAKE_NEEDS_TOKEN("handshake-needs-token", "handshake.answers", "the handshake asks for a token"),
@@ -248,8 +248,8 @@ enum class Breakage(
     NO_FOLDERS_CALL("no-folders-call", "folders.call", "its health has folders, and it doesn't take POST /couchdog/v1/folders"),
     FOLDERS_CALL_IGNORED("folders-call-ignored", "folders.call", "told Couchdog's folders, it answers the ones it paired with whatever they are"),
     READING_PAST_TOTAL("reading-past-total", "health.reading", "its first read has looked at more than there are", reading = true),
-    READING_LIST_ENDS("reading-list-ends", "titles.all", "still reading its titles, its list of them ends, as if that were all", reading = true),
-    READING_NOT_FOUND("reading-not-found", "title.not-found", "still reading its titles, one it hasn't read is not_found", reading = true),
+    LOST_NOT_SAID("lost-not-said", "titles.all", "having lost its titles, its list is not_ready, and its health says nothing of reading them again", reading = true),
+    LOST_NOT_FOUND("lost-not-found", "title.not-found", "having lost its titles, one it hasn't read again is not_found", reading = true),
 }
 
 /**
@@ -310,8 +310,10 @@ class FakeSource(
     private val progressWithoutItems: Boolean = false,
     /** Its health has problems (revision 11, §8): a low disk both its library sources share, and one it's retrying. Not a breakage. */
     private val problems: Boolean = false,
-    /** It's reading its titles for the first time (revision 11, §8). Not a breakage. */
+    /** It's reading its titles for the first time (revision 11, §8), and finds one of them once it has been asked for the list. Not a breakage. */
     private val reading: Boolean = false,
+    /** It lost its titles and is reading them again (§6.1), so it has none to list. Not a breakage. */
+    private val lost: Boolean = false,
     /** A folder of its own that it couldn't map into Couchdog's space, in its health and its refusals (revision 11, §5). Not a breakage. */
     private val unmapped: String? = null,
     /** Where its problems are put right (§8). */
@@ -320,6 +322,9 @@ class FakeSource(
     private val fixRedirect: String? = null,
 ) {
     private fun broken(b: Breakage) = b in breakages
+
+    /** The sources whose titles have been listed once ([reading]). */
+    private val listed = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     /** Its events are read by Couchdog: it sends none, and takes a pairing from any address (§5, §7). */
     private val read get() = events == "read"
@@ -619,7 +624,7 @@ class FakeSource(
                 withSource(call) { s ->
                     val id = call.parameters["id"]?.toIntOrNull()
                     val show = s.titles.firstOrNull { t -> s.episodes(t).any { it.id == id } }
-                    if (show == null) call.error(404, "not_found") else call.json(buildJsonObject { put("title", show.id) })
+                    if (lost) call.error(503, "not_ready", NOT_YET) else if (show == null) call.error(404, "not_found") else call.json(buildJsonObject { put("title", show.id) })
                 }
             }
             get("titles/{id}/files") {
@@ -664,7 +669,7 @@ class FakeSource(
                         // Its problems, folders and first read are revision 11's (§8).
                         if (wrong.isNotEmpty() && (says >= 11 || broken(Breakage.PROBLEMS_REVISION_10))) put("problems", JsonArray(wrong))
                         if (!s.stream && (says >= 11 || broken(Breakage.FOLDERS_REVISION_10))) put("folders", foldersInUse(s))
-                        if (says >= 11 && reading) putJsonObject("reading") {
+                        if (says >= 11 && (reading || lost) && !broken(Breakage.LOST_NOT_SAID)) putJsonObject("reading") {
                             put("done", if (broken(Breakage.READING_PAST_TOTAL)) 5001 else 1200)
                             put("total", 5000)
                         }
@@ -1484,6 +1489,7 @@ class FakeSource(
                 return call.error(400, "bad_request", "Unknown catalogue")
             }
             val by = if (broken(Breakage.IDS_BY_TMDB_ONLY)) asked.filterKeys { it == "tmdb" } else asked
+            if (lost) return call.error(503, "not_ready", NOT_YET)
             val found = s.titles.filter { t -> by.any { (k, v) -> t.ids[k] == v } }
             return call.json(buildJsonObject { put("titles", JsonArray(found.map(::shown))) })
         }
@@ -1491,13 +1497,14 @@ class FakeSource(
         val asked = call.parameters["limit"]?.toIntOrNull() ?: DEFAULT_LIMIT
         if (asked > MAX_LIMIT && broken(Breakage.LIMIT_REFUSED)) return call.error(400, "bad_request", "limit is at most 1000")
         val limit = if (broken(Breakage.LIMIT_IGNORED)) Int.MAX_VALUE else asked.coerceIn(1, MAX_LIMIT)
-        val rest = s.titles.filter { it.id > after }
-        // Still reading them, its list never ends (§6.1): after what it has found, it's not ready.
-        val unfinished = reading && says >= 11 && !broken(Breakage.READING_LIST_ENDS)
-        if (unfinished && rest.isEmpty()) return call.error(503, "not_ready", "Still reading its titles")
+        // Having lost them, it can't say what it has until it has read them all again (§6.1).
+        if (lost) return call.error(503, "not_ready", NOT_YET)
+        // Reading for the first time, it finds its second title after the first time it's asked.
+        val found = if (reading && listed.add(s.key)) s.titles.filterIndexed { i, _ -> i != 1 } else s.titles
+        val rest = found.filter { it.id > after }
         val page = rest.take(limit)
         val next = when {
-            rest.size <= limit -> if (unfinished) page.last().id else null
+            rest.size <= limit -> null
             broken(Breakage.PAGES_GO_BACK) -> after
             broken(Breakage.PAGES_SKIP) -> rest[limit].id
             else -> page.last().id
@@ -1520,10 +1527,10 @@ class FakeSource(
 
     private suspend fun title(call: ApplicationCall, s: Source): JsonObject? {
         val id = call.parameters["id"]?.toIntOrNull()
-        val t = s.titles.firstOrNull { it.id == id }
+        val t = s.titles.takeUnless { lost }?.firstOrNull { it.id == id }
         if (t == null) {
             if (broken(Breakage.NOT_FOUND_EMPTY)) call.json(JsonObject(emptyMap()))
-            else if (reading && says >= 11 && !broken(Breakage.READING_NOT_FOUND)) call.error(503, "not_ready", "Still reading its titles")
+            else if (lost && !broken(Breakage.LOST_NOT_FOUND)) call.error(503, "not_ready", NOT_YET)
             else call.error(404, "not_found", "No such title")
         }
         return t
@@ -1620,6 +1627,7 @@ class FakeSource(
 
     private companion object {
         const val FIX_PAGE = "<title>Fake connector</title>Nothing to change in a fake."
+        const val NOT_YET = "It's reading its titles again"
         const val NEEDS_ACCOUNT = "Add your provider's account on the connector's page"
         const val PASSWORD = "fake-source"
         val CODE_LIFE = 10.minutes
