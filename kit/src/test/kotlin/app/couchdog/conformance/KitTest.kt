@@ -4,6 +4,8 @@ import app.couchdog.conformance.fake.Breakage
 import app.couchdog.conformance.fake.CANNOT_RUN
 import app.couchdog.conformance.fake.FakeSource
 import app.couchdog.conformance.fake.checkedAddress
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import org.junit.jupiter.api.Timeout
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.EnumSource
@@ -425,8 +427,28 @@ class KitTest {
             val report = run(fake(lost = true, revision = revision, streams = streams, library = !streams), options = noActing)
             assertEquals(0, report.failed, report.results.filter { it.outcome == Outcome.FAIL }.toString())
             assertEquals(setOf(Outcome.SKIP), (report.outcome("titles.all") + report.outcome("titles.pages")).toSet())
+            val whose = if (streams) "stream-films, stream-shows" else "shows, films"
+            assertTrue(report.summary().endsWith("NOT CHECKED, as their list is not_ready: the titles of $whose"), report.summary())
             assertEquals(setOf(Outcome.PASS), report.outcome("title.not-found").toSet())
         }
+    }
+
+    @Test
+    fun `a problem two sources share may say it isn't retrying in one and leave that out in the other`() {
+        fun outcome(films: String, shows: String): Outcome {
+            val sources = listOf("films" to "movie", "shows" to "show").map { (key, kind) -> Paired(key, kind, "library_file", emptySet(), key, key, emptyList()) }
+            val said = mapOf("films" to films, "shows" to shows).mapValues { (_, retrying) ->
+                Json.parseToJsonElement("""{"problems":[{"id":"disk-low","said":"Almost out of space."$retrying}]}""").jsonObject
+            }
+            val report = Report {}
+            sharedProblems(report, Kit.REVISION, sources) { said[it.key] }
+            return report.results.single().outcome
+        }
+        assertEquals(Outcome.PASS, outcome("", ""))
+        assertEquals(Outcome.PASS, outcome(""","retrying":false""", ""))
+        assertEquals(Outcome.PASS, outcome(""","retrying":true""", ""","retrying":true"""))
+        assertEquals(Outcome.FAIL, outcome(""","retrying":true""", ""))
+        assertEquals(Outcome.FAIL, outcome(""","retrying":true""", ""","retrying":false"""))
     }
 
     @Test

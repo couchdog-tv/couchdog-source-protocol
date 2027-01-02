@@ -235,6 +235,7 @@ enum class Breakage(
     PROBLEM_PAGE_GONE("problem-page-gone", "health.problems", "a problem's page isn't there", problems = true),
     PROBLEM_WITH_ADDRESS("problem-with-address", "health.problems", "a problem's words have a web address", problems = true),
     SHARED_PROBLEM_DIFFERS("shared-problem-differs", "health.shared-problems", "two of its sources have one problem's id, in other words", problems = true),
+    SHARED_PROBLEM_RETRYING("shared-problem-retrying", "health.shared-problems", "two of its sources have one problem's id, retrying in one of them alone", problems = true),
     FOLDERS_REVISION_10("folders-revision-10", "health.folders", "its health has folders, and it says revision 10"),
     FOLDERS_OTHER_KIND("folders-other-kind", "health.folders", "its health says its folders are the other kind's"),
     FOLDERS_WITHOUT_ROOT("folders-without-root", "health.folders", "its health's folders leave out the one it paired with"),
@@ -1216,7 +1217,7 @@ class FakeSource(
             broken(Breakage.SHARED_PROBLEM_DIFFERS) && s.kind == "movie" -> "The films' disk is almost full."
             else -> "Almost out of space: 52 GB left."
         }
-        add(problem("disk-low", disk, if (broken(Breakage.PROBLEM_PAGE_GONE)) "/gone" else fixPage))
+        add(problem("disk-low", disk, if (broken(Breakage.PROBLEM_PAGE_GONE)) "/gone" else fixPage, retrying = broken(Breakage.SHARED_PROBLEM_RETRYING) && s.kind == "movie"))
         add(problem("index-away", "The index didn't answer. Trying again in 3 minutes.", retrying = true))
         if (broken(Breakage.PROBLEM_TWICE)) add(first())
     }

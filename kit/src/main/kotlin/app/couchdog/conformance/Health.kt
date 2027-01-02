@@ -1,6 +1,7 @@
 package app.couchdog.conformance
 
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /** The revision that adds `problems`, `folders` and `reading` to health, and `folders` to a `path_mismatch` (§3). */
 internal const val HEALTH_REVISION = 11
@@ -128,15 +129,15 @@ internal class Pages(
 }
 
 /**
- * What two sources share, the disk say, is one problem (§8): one `id`, said in the same words with the same action, so
- * Couchdog shows it once. Read again when they differ, as a problem's words may change between one source's answer and
+ * What two sources share, the disk say, is one problem (§8): one `id`, said in the same words with the same `retrying` and
+ * action, so Couchdog shows it once. Read again when they differ, as a problem's words may change between one source's answer and
  * the next's.
  */
 internal fun sharedProblems(report: Report, revision: Int, sources: List<Paired>, health: (Paired) -> JsonObject?) {
-    report.check("health.shared-problems", "§8", "A problem two of its sources have is the same in both: its words and its action") {
+    report.check("health.shared-problems", "§8", "A problem two of its sources have is the same in both: its words, its retrying and its action") {
         if (revision < HEALTH_REVISION) skip("it's written to revision $revision, before problems (revision $HEALTH_REVISION)")
         if (sources.size < 2) skip("it has one source")
-        fun shared() = sources.flatMap { s -> health(s)?.objects("problems").orEmpty().map { s.key to it } }
+        fun shared() = sources.flatMap { s -> health(s)?.objects("problems").orEmpty().map { s.key to it.withoutFalseRetrying() } }
             .groupBy { (_, p) -> p.string("id") }.filterValues { it.size > 1 }
         fun differing(of: Map<String?, List<Pair<String, JsonObject>>>) = of.filterValues { said -> said.map { it.second }.distinct().size > 1 }
         val first = shared()
@@ -145,6 +146,9 @@ internal fun sharedProblems(report: Report, revision: Int, sources: List<Paired>
         for ((id, said) in differ) expect(false) { "$id isn't the same in each: ${said.joinToString { (source, p) -> "$source has $p" }}" }
     }
 }
+
+/** `retrying: false` says what leaving it out does (§1). */
+private fun JsonObject.withoutFalseRetrying() = if (this["retrying"] == JsonPrimitive(false)) JsonObject(this - "retrying") else this
 
 /** How many times sources' shared problems are read before they're taken to differ. */
 private const val READS = 3

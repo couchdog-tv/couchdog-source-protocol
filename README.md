@@ -56,12 +56,12 @@ not the one it was given. One that gives a code on request (`pairing.on_request`
 must be a code and until when, and asked again with a body that isn't JSON, which it must refuse.
 
 What revision 11 adds is all optional, so what a connector leaves out is skipped. Its health's `problems` must each be
-in `said` too, have an `id` once (the same words and action in two sources that share it), no web address and, with an
+in `said` too, have an `id` once (the same words, `retrying` and action in two sources that share it), no web address and, with an
 `action`, a page that answers (or asks for its sign-in: a redirect to another site is told, not failed); `folders` must
 have the source's own kind and each root it paired with by name, nothing to skip that holds them, and where to change one
 it couldn't map; and `reading` no more done than its total. A source whose list of titles
 is `not_ready`, having lost what it had, can't be checked title by title: the kit skips those checks, and from revision 11
-its health must say it's `reading`. Run the kit again once it's done.
+its health must say it's `reading`. The summary says whose titles weren't checked. Run the kit again once it's done.
 A `path_mismatch` with `folders` must name as many of each kind as it then pairs with, in its words too; with Couchdog
 having one of them, it must name only the others; and a wrong code must name none. Pages are opened only from a private
 network or a tailnet, as the household would: run from elsewhere, the kit says which it didn't open.

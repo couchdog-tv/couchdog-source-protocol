@@ -81,6 +81,7 @@ internal class Reads(
             if (answer.status == ERROR_STATUS["not_ready"]) {
                 refused(answer, "not_ready")
                 lost = true
+                report.titlesNotChecked += source.key
                 val health = get("health", timeout = timeouts.health).json as? JsonObject
                 if (revision >= HEALTH_REVISION && health?.obj("reading") == null) fail("$answer, and its health has no reading: a list is not_ready only until it has read its titles again, and health says how far it has got (§6.1, §8)")
                 skip("it's reading its titles again, having lost what it had: run the kit again once it has them")

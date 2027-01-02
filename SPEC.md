@@ -771,8 +771,8 @@ on:
 - **`id`** names the problem, in lowercase letters, digits and dashes, and is the connector's own. It's the same for as
   long as the problem lasts and each time it comes back, across restarts, whatever its words say by then: no count, time
   or name of a title in it. Couchdog tells a problem apart by its connector and `id`, so **one that two sources share
-  (the disk both use) has one `id` in both**, with the same words and `action`, and is shown once. An `id` is in one
-  answer once.
+  (the disk both use) has one `id` in both**, with the same words, `retrying` and `action`, and is shown once. An `id`
+  is in one answer once.
 - **`said`** is for whoever runs Couchdog: what's wrong, in plain words, with no web address (`action` is where to go)
   and nothing meant for a log. It's at most 500 characters.
 - **Plain text**: `said` and `label` here, and the words and paths in `folders`, are shown as they are, never as markup
