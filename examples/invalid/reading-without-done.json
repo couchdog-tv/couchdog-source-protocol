@@ -1,0 +1,7 @@
+{
+ "$schema": "calls.json#/$defs/Health",
+ "state": "fine",
+ "reading": {
+  "total": 5000
+ }
+}

@@ -741,10 +741,115 @@
         "from": {
           "type": "integer",
           "minimum": 1
+        },
+        "folders": {
+          "$ref": "types.json#/$defs/Folders"
         }
       },
       "required": [
         "error"
+      ]
+    },
+    "Folder": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "types.json#/$defs/Kind"
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "kind",
+        "path"
+      ]
+    },
+    "Folders": {
+      "type": "object",
+      "properties": {
+        "titles": {
+          "type": "array",
+          "items": {
+            "$ref": "types.json#/$defs/Folder"
+          },
+          "minItems": 1
+        },
+        "skip": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "change": {
+          "type": "object",
+          "properties": {
+            "page": {
+              "type": "string",
+              "pattern": "^/([!-.0-\\[\\]-~][!-\\[\\]-~]*)?$"
+            },
+            "said": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [],
+          "anyOf": [
+            {
+              "required": [
+                "page"
+              ]
+            },
+            {
+              "required": [
+                "said"
+              ]
+            }
+          ]
+        }
+      },
+      "required": [
+        "titles"
+      ]
+    },
+    "Problem": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9-]+$"
+        },
+        "said": {
+          "type": "string",
+          "minLength": 1
+        },
+        "retrying": {
+          "type": "boolean"
+        },
+        "action": {
+          "type": "object",
+          "properties": {
+            "label": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 40
+            },
+            "page": {
+              "type": "string",
+              "pattern": "^/([!-.0-\\[\\]-~][!-\\[\\]-~]*)?$"
+            }
+          },
+          "required": [
+            "label",
+            "page"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "said"
       ]
     }
   }

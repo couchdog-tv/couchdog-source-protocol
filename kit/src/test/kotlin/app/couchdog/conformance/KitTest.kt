@@ -43,12 +43,15 @@ class KitTest {
         events: String? = null,
         eachVisitor: Boolean = false,
         progressWithoutItems: Boolean = false,
+        problems: Boolean = false,
+        reading: Boolean = false,
     ) = FakeSource(
         breakages, slow = 3.seconds, streams = streams, library = library, revision = revision,
         retry = 50.milliseconds, pruned = pruned, eventsAge = eventsAge, playHeaders = playHeaders, showsPlayable = showsPlayable,
         needsSetup = needsSetup, update = update, behind = behind, updateTakes = 300.milliseconds, restartTakes = 200.milliseconds,
         downloadStartsAgain = downloadStartsAgain, cannotReadReleases = cannotReadReleases, pageSignIn = pageSignIn, pageOwnPort = pageOwnPort,
         events = events, eachVisitor = eachVisitor, progressWithoutItems = progressWithoutItems,
+        problems = problems, reading = reading,
     )
 
     /** A run that may ask the connector to update itself (§9). */
@@ -113,6 +116,7 @@ class KitTest {
             "shows.actions.unsupported", "films.actions.unsupported-first", "shows.actions.forbidden-first", "films.actions.not-found", "shows.idempotency.repeat", "films.idempotency.conflict",
             "shows.idempotency.concurrent", "films.act.get", "films.act.get.claim", "shows.act.get.claim", "films.act.get.repeat", "shows.act.get.again", "shows.act.search",
             "shows.act.rename", "shows.act.choose", "shows.act.get.all", "shows.act.get.future", "shows.actions.future", "films.actions.future", "films.act.quality", "shows.act.stop", "films.act.stop", "films.act.delete", "films.act.delete.downloads",
+            "pairing.folders", "pairing.folders-after-code", "shows.health.folders", "films.health.folders", "folders.call",
             "handshake.update", "update.no-token", "update.get", "update.consistent")) {
             assertEquals(listOf(Outcome.PASS), report.outcome(id), id)
         }
@@ -378,6 +382,34 @@ class KitTest {
     }
 
     @Test
+    fun `problems with what to do about them pass, beside what it still needs to be set up`() {
+        for (needsSetup in listOf(false, true)) {
+            val report = run(fake(problems = true, needsSetup = needsSetup))
+            assertEquals(0, report.failed, report.results.filter { it.outcome == Outcome.FAIL }.toString())
+            assertEquals(listOf(Outcome.PASS), report.outcome("films.health.problems"))
+        }
+    }
+
+    @Test
+    fun `a stream connector reading its titles for the first time passes, with no folders to say or be told of`() {
+        val report = run(fake(streams = true, library = false, reading = true), options = noActing)
+        assertEquals(0, report.failed, report.results.filter { it.outcome == Outcome.FAIL }.toString())
+        assertEquals(listOf(Outcome.PASS), report.outcome("stream-films.health.reading"))
+        for (id in listOf("stream-films.health.folders", "pairing.folders", "pairing.folders-after-code", "folders.call")) {
+            assertEquals(listOf(Outcome.SKIP), report.outcome(id), id)
+        }
+    }
+
+    @Test
+    fun `a revision-10 connector, saying in words alone what's wrong, isn't held to revision 11's`() {
+        val report = run(fake(revision = 10, problems = true))
+        assertEquals(0, report.failed, report.results.filter { it.outcome == Outcome.FAIL }.toString())
+        for (id in listOf("films.health.problems", "films.health.folders", "films.health.reading", "pairing.folders", "pairing.folders-after-code", "folders.call")) {
+            assertEquals(listOf(Outcome.SKIP), report.outcome(id), id)
+        }
+    }
+
+    @Test
     fun `without --may-update, it never asks the connector to update`() {
         val fake = fake()
         val report = run(fake)
@@ -511,6 +543,7 @@ class KitTest {
         val fake = when {
             breakage.streams -> fake(setOf(breakage), streams = true, library = false)
             breakage.reads -> reader(setOf(breakage))
+            breakage.problems -> fake(setOf(breakage), problems = true)
             // A gone comes only from events it no longer keeps.
             breakage == Breakage.GONE_WITHOUT_FROM -> fake(setOf(breakage), pruned = 30, eventsAge = 8.days)
             else -> fake(setOf(breakage))

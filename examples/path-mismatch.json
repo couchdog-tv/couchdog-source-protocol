@@ -1,0 +1,23 @@
+{
+ "$schema": "types.json#/$defs/Error",
+ "error": "path_mismatch",
+ "said": "Couchdog doesn't have D:\\Movies or E:\\Shows.",
+ "folders": {
+  "titles": [
+   {
+    "kind": "movie",
+    "path": "D:\\Movies"
+   },
+   {
+    "kind": "show",
+    "path": "E:\\Shows"
+   }
+  ],
+  "skip": [
+   "D:\\Example connector downloads"
+  ],
+  "change": {
+   "page": "/folders"
+  }
+ }
+}

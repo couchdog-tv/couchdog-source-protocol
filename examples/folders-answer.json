@@ -1,0 +1,15 @@
+{
+ "$schema": "calls.json#/$defs/FoldersAnswer",
+ "sources": [
+  {
+   "key": "films",
+   "roots": [
+    "D:\\Movies"
+   ]
+  },
+  {
+   "key": "shows",
+   "roots": []
+  }
+ ]
+}

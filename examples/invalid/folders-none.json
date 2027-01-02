@@ -1,0 +1,7 @@
+{
+ "$schema": "types.json#/$defs/Error",
+ "error": "path_mismatch",
+ "folders": {
+  "titles": []
+ }
+}

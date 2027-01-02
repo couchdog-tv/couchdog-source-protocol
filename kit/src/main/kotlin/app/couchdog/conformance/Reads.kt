@@ -23,6 +23,7 @@ internal class Reads(
     private val report: Report,
     /** The revision the connector says it's written to (§3). */
     private val revision: Int,
+    private val pages: Pages,
 ) {
     private val timeouts = options.timeouts
     private val sampleSize = options.sample
@@ -266,7 +267,7 @@ internal class Reads(
         }
         report.check(id("health"), "§8, §6.5", "GET health, within ${timeouts.health.inWholeMilliseconds} ms") {
             validObject(get("health", timeout = timeouts.health), "calls.json#/\$defs/Health")
-        }
+        }?.let { Health(it, source, pages, report, revision).run() }
         report.check(id("events"), "§7", "GET events?stream=&after=0: its stream's events, in order (or gone, for events it no longer keeps)") {
             val answer = get("events", "stream" to source.stream, "after" to "0")
             if (answer.status == 410) {

@@ -1,0 +1,10 @@
+{
+ "$schema": "calls.json#/$defs/FoldersRequest",
+ "space": {
+  "kind": "library",
+  "roots": [
+   "D:\\Movies",
+   "E:\\Shows"
+  ]
+ }
+}

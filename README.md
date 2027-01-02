@@ -55,6 +55,13 @@ from elsewhere, and its page may give each visitor a code of their own: the kit 
 not the one it was given. One that gives a code on request (`pairing.on_request`, revision 8) is asked for one, which
 must be a code and until when, and asked again with a body that isn't JSON, which it must refuse.
 
+What revision 11 adds is all optional, so what a connector leaves out is skipped. Its health's `problems` must each be
+in `said` too, have an `id` once and, with an `action`, a page that answers (or asks for its sign-in); `folders` must
+have the source's own kind and the roots it paired with, and nothing to skip that holds them; and `reading` no more done
+than its total. A `path_mismatch` with `folders` must name as many of each kind as it then pairs with, and a wrong code
+must name none. One whose health has `folders` is told Couchdog's folders have changed (`POST /couchdog/v1/folders`):
+first that Couchdog has none of them, then the ones it paired with again. That changes only the kit's own pairing.
+
 What a source finds by name (`finds_titles`) must come within 10 s when it's written to revision 10, as someone is
 waiting; an earlier one has 30 s. A date it says a title came out must be of the title's kind, a film's `released` or a
 show's `firstAired`, and only from revision 10. Saying one is optional, so the kit passes a source that never does.

@@ -1,0 +1,16 @@
+{
+ "$schema": "calls.json#/$defs/Health",
+ "state": "problems",
+ "said": [
+  "Wrong."
+ ],
+ "problems": [
+  {
+   "id": "wrong",
+   "said": "Wrong.",
+   "action": {
+    "label": "Renew"
+   }
+  }
+ ]
+}
