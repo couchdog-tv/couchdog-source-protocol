@@ -363,8 +363,21 @@ class KitTest {
         for (html in listOf("<b>482913</b>", "482 913", "<span>482</span> <span>913</span>", "<b>4</b><b>8</b><b>2</b><b>9</b><b>1</b><b>3</b>",
             "482&nbsp;913", "482&#xA0;913", "482 913", "482&thinsp;913"))
             assertTrue(showsCode(html, "482913"), html)
-        for (html in listOf("<script>show('482913')</script>", "<style>/* 482913 */</style>", "1482913", "4829130", "482-913", "the log has it"))
+        for (html in listOf("<script>show('482913')</script>", "<style>/* 482913 */</style>", "1482913", "4829130", "the log has it"))
             assertFalse(showsCode(html, "482913"), html)
+    }
+
+    @Test
+    fun `a page may show its code with a dash in the middle, and a phone number isn't a code`() {
+        for (html in listOf("482-913", "<b>482</b>-<b>913</b>", "482\u2010913", "482\u2011913", "482\u2013913", "482&#8209;913", "482&#x2011;913", "482&ndash;913")) {
+            assertTrue(showsCode(html, "482913"), html)
+            assertTrue(showsAnyCode(html), html)
+        }
+        for (html in listOf("482-9130", "1482-913", "482-913-5555", "1-482-913", "1-482-913-5555", "482913-5555", "555 482-9130", "482&#8209;913&#8209;5555",
+            "48-29-13", "4-82913", "482--913", "<script>show('482-913')</script>")) {
+            assertFalse(showsCode(html, "482913"), html)
+            assertFalse(showsAnyCode(html), html)
+        }
     }
 
     @Test

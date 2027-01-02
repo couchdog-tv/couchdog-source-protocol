@@ -594,23 +594,32 @@ class Kit(private val options: Options, private val report: Report) {
 /** The kit can't judge this connector (it's newer than the kit), or made a mistake of its own: the run exits 2. */
 class CannotRun(message: String) : Stop(message)
 /**
- * Whether a pairing page's [html] shows [code] as text (§5): tags and spaces may stand between its digits, and what a
- * script or style holds doesn't count; no part of a longer number.
+ * Whether a pairing page's [html] shows [code] as text (§5): tags and spaces may stand between its digits, and one dash
+ * in the middle; what a script or style holds doesn't count; no part of a longer number, or of a longer run of digits
+ * and dashes such as a phone number.
  */
-internal fun showsCode(html: String, code: String): Boolean {
-    val spaced = code.toList().joinToString("[\\s\\p{Z}]*") { Regex.escape("$it") }
-    return Regex("(?<!\\d)$spaced(?!\\d)").containsMatchIn(pageText(html))
-}
+internal fun showsCode(html: String, code: String): Boolean =
+    shownCode(code.map { Regex.escape("$it") }).containsMatchIn(pageText(html))
 
 /** Whether a pairing page's [html] shows some 6-digit code as text, as [showsCode] reads it. */
-internal fun showsAnyCode(html: String): Boolean =
-    Regex("(?<!\\d)\\d(?:[\\s\\p{Z}]*\\d){5}(?!\\d)").containsMatchIn(pageText(html))
+internal fun showsAnyCode(html: String): Boolean = shownCode(List(6) { "\\d" }).containsMatchIn(pageText(html))
 
-/** A page's text as a person reads it: no tags, nothing a script or style holds, its spaces' entities as spaces. */
+/** A hyphen, and what looks like one: the Unicode hyphen, the non-breaking one and the en dash. */
+private const val DASH = "[-\u2010\u2011\u2013]"
+
+/** The six [digits] of a code, each a pattern, as a page may show them. */
+private fun shownCode(digits: List<String>): Regex {
+    val space = "[\\s\\p{Z}]*"
+    val (first, last) = digits.chunked(3) { it.joinToString(space) }
+    return Regex("(?<!\\d$DASH?)$first(?:$space|$DASH)$last(?!$DASH?\\d)")
+}
+
+/** A page's text as a person reads it: no tags, nothing a script or style holds, its spaces' and dashes' entities as those. */
 private fun pageText(html: String) = html
     .replace(Regex("(?is)<(script|style)\\b.*?</\\1\\s*>"), " ")
     .replace(Regex("<[^>]*>"), "")
     .replace(Regex("&(?:nbsp|#160|#x[aA]0|#8239|#x202[fF]|#8201|#x2009|thinsp);"), " ")
+    .replace(Regex("&(?:#45|#x2[dD]|hyphen|dash|#8208|#x2010|#8209|#x2011|ndash|#8211|#x2013);"), "-")
 
 /**
  * Whether [address] is where the household reaches a connector from (§5): this machine, a private network (RFC 1918,

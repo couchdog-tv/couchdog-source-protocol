@@ -218,8 +218,10 @@ the connector is paired. The conformance kit checks none of this: it's given the
     paired.
   - Only an open connector says `on_request`. A connector whose page is the household's own never gives a code to
     whoever asks: being on the household's network, or behind its sign-in, is what its code proves.
-- **So it can be checked**: the code is in the page as text (tags and spaces may stand between its digits), not only
-  drawn by a script. A page behind a sign-in asks for it by redirecting to the sign-in or answering `401`, never with a
+- **So it can be checked**: the code is in the page as text, not only drawn by a script. Tags and spaces may stand
+  between its digits, and one hyphen in the middle with no space beside it, as `123-456` (or a non-breaking hyphen or
+  an en dash), whichever revision the connector is written to. Only the page shows it so: in a call, a code is its 6
+  digits alone. A page behind a sign-in asks for it by redirecting to the sign-in or answering `401`, never with a
   `200` that shows something else, or a `403`, which reads as the page refusing.
 
 1. **The connector shows a code**: 6 digits, valid for 10 minutes, used once, in its log and on its pairing page. Where
