@@ -129,7 +129,7 @@ private fun fakeSource(args: List<String>) {
     }.orEmpty().toSet()
     val read = "read" in flags || breakages.any { it.reads }
     val fake = FakeSource(breakages, streams = "streams" in flags || breakages.any { it.streams }, events = if (read) "read" else null, eachVisitor = read,
-        problems = "problems" in flags || breakages.any { it.problems }, reading = "reading" in flags)
+        problems = "problems" in flags || breakages.any { it.problems }, reading = "reading" in flags || breakages.any { it.reading })
     val started = fake.start(port = flags["port"]?.toIntOrNull() ?: if ("https" in flags) 8790 else 8789, https = "https" in flags, host = "0.0.0.0")
     println("Fake connector at ${started.address}${if (breakages.isEmpty()) "" else ", broken: ${breakages.joinToString { it.flag }}"}")
     started.check?.let { println("Certificate check: $it") }

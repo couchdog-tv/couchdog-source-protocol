@@ -1,0 +1,17 @@
+{
+ "$schema": "types.json#/$defs/Error",
+ "error": "path_mismatch",
+ "said": "Couchdog doesn't have /downloads/movies, as Example connector sees it.",
+ "folders": {
+  "titles": [
+   {
+    "kind": "movie",
+    "path": "/downloads/movies",
+    "unmapped": true
+   }
+  ],
+  "change": {
+   "said": "Give Example connector's container the folders Couchdog has, and start it again."
+  }
+ }
+}

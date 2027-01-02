@@ -1,0 +1,14 @@
+{
+ "$schema": "calls.json#/$defs/Health",
+ "state": "problems",
+ "problems": [
+  {
+   "id": "disk",
+   "said": "Low on space.",
+   "action": {
+    "label": "Look\n",
+    "page": "/"
+   }
+  }
+ ]
+}

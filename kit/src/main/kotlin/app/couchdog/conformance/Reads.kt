@@ -39,6 +39,21 @@ internal class Reads(
 
     private fun id(id: String) = "${source.key}.$id"
 
+    /** Its list of titles didn't end, as it's still reading them (§6.1, revision 11). */
+    private var unfinished = false
+
+    /** Whether its health says it's reading its titles for the first time (§8), now. */
+    private fun reading() = revision >= HEALTH_REVISION &&
+        runCatching { (get("health", timeout = timeouts.health).json as? JsonObject)?.obj("reading") }.getOrNull() != null
+
+    /** [answer] says it has no such title: `not_ready` while it's still reading, as it may be one it hasn't read (§6.1). */
+    private fun Checking.noSuchTitle(answer: Answer) {
+        if (!unfinished) return refused(answer, "not_found")
+        refused(answer, "not_ready", "not_found")
+        // Done reading since, it can say.
+        expect(answer.status == ERROR_STATUS["not_ready"] || !reading()) { "$answer while it's still reading its titles: it may be one it hasn't read yet, so that's not_ready (§6.1)" }
+    }
+
     fun run() {
         report.section("Source \"${source.key}\" (${source.kind}, paired as ${source.sourceId}): core reads (§6.1)")
         val titles = titles()
@@ -54,7 +69,7 @@ internal class Reads(
         if (!source.givesStream) files(samples)
         standing()
         if (!source.givesStream) checkPaths()
-        if (source.givesStream) Streams(wire, token, source, options, report, revision).run(titles)
+        if (source.givesStream) Streams(wire, token, source, options, report, revision, unfinished).run(titles)
         report.section("Source \"${source.key}\": pieces' reads (§6.2), it lists ${source.pieces.sorted().ifEmpty { listOf("none") }}")
         pieces(samples)
     }
@@ -65,12 +80,24 @@ internal class Reads(
         var after: Int? = null
         var pages = 0
         while (true) {
-            val page = validObject(get("titles", *listOfNotNull(after?.let { "after" to "$it" }).toTypedArray()), "calls.json#/\$defs/TitlePage")
+            val answer = get("titles", *listOfNotNull(after?.let { "after" to "$it" }).toTypedArray())
+            // Still reading its titles, its list doesn't end (§6.1): it's not_ready after what it has found.
+            if (answer.status == ERROR_STATUS["not_ready"] && reading()) {
+                refused(answer, "not_ready")
+                unfinished = true
+                report.note("It's still reading its titles, so its list doesn't end: ${all.size} so far")
+                break
+            }
+            val page = validObject(answer, "calls.json#/\$defs/TitlePage")
             val got = page.objects("titles")
             expect(got.size <= DEFAULT_LIMIT) { "a page of ${got.size} titles with no limit asked: the default is $DEFAULT_LIMIT" }
             inOrder(got, after ?: 0, all.lastOrNull()?.int("id"))
             all += got
-            val next = page.int("next") ?: break
+            val next = page.int("next")
+            if (next == null) {
+                expect(!reading()) { "its list of ${all.size} titles ended while it's still reading them: a Couchdog before revision 11 would take it as all there are, and drop the rest (§6.1)" }
+                break
+            }
             if (after != null && next <= after) fail("pages go back on themselves: next $next after $after")
             after = next
             if (++pages > MAX_PAGES) fail("more than $MAX_PAGES pages")
@@ -104,7 +131,12 @@ internal class Reads(
             repeat(SMALL_PAGES) {
                 if (ended) return@repeat
                 val query = listOfNotNull(after?.let { "after" to "$it" }, "limit" to "2").toTypedArray()
-                val page = validObject(get("titles", *query), "calls.json#/\$defs/TitlePage")
+                val answer = get("titles", *query)
+                if (unfinished && answer.status == ERROR_STATUS["not_ready"]) {
+                    ended = true
+                    return@repeat
+                }
+                val page = validObject(answer, "calls.json#/\$defs/TitlePage")
                 val got = page.objects("titles")
                 if (got.size > 2) fail("a page of ${got.size} titles with limit=2")
                 seen += got.map { it.int("id")!! }
@@ -116,12 +148,16 @@ internal class Reads(
                     after = next
                 }
             }
-            val expected = titles.map { it.int("id")!! }.take(seen.size)
+            // More may have been found since, anywhere in the list, while it's still reading.
+            val walked = titles.map { it.int("id")!! }
+            val expected = if (unfinished) (walked.filter { it <= (seen.lastOrNull() ?: 0) } + seen).distinct().sorted() else walked.take(seen.size)
             expect(seen == expected) { "pages of 2 gave $seen, where one walk gave $expected: a title skipped, repeated or out of order" }
-            if (ended) expect(seen.size == titles.size) { "pages of 2 ended after ${seen.size} titles; it keeps ${titles.size}" }
+            if (ended && !unfinished) expect(seen.size == titles.size) { "pages of 2 ended after ${seen.size} titles; it keeps ${titles.size}" }
         }
         report.check(id("titles.limit"), "§6.1", "GET titles?limit=1001 is read as 1000, not refused") {
-            val page = validObject(get("titles", "limit" to "1001"), "calls.json#/\$defs/TitlePage")
+            val answer = get("titles", "limit" to "1001")
+            if (unfinished && answer.status == ERROR_STATUS["not_ready"]) skip("it's still reading its titles, and has found none yet")
+            val page = validObject(answer, "calls.json#/\$defs/TitlePage")
             expect(page.objects("titles").size <= MAX_LIMIT) { "${page.objects("titles").size} titles in one page: at most $MAX_LIMIT" }
         }
     }
@@ -143,7 +179,7 @@ internal class Reads(
             }
         }
         report.check(id("title.not-found"), "§6.6", "GET titles/{id} for a title it doesn't have is not_found") {
-            refused(get("titles/${absentTitle(titles)}"), "not_found")
+            noSuchTitle(get("titles/${absentTitle(titles)}"))
         }
     }
 
@@ -195,9 +231,9 @@ internal class Reads(
             }
         }
         report.check(id("episodes.not-found"), "§6.6", "Episodes of a title it doesn't have, and the show of an episode it doesn't have, are not_found") {
-            each { refused(get("titles/${absentTitle(titles)}/episodes", "pictures" to "false"), "not_found") }
+            each { noSuchTitle(get("titles/${absentTitle(titles)}/episodes", "pictures" to "false")) }
             val have = episodes.map { it.int("id")!! }.toSet()
-            each { refused(get("episodes/${generateSequence(Int.MAX_VALUE) { it - 1 }.first { it !in have }}/show"), "not_found") }
+            each { refused(get("episodes/${generateSequence(Int.MAX_VALUE) { it - 1 }.first { it !in have }}/show"), "not_found", *(if (unfinished) arrayOf("not_ready") else emptyArray())) }
         }
     }
 

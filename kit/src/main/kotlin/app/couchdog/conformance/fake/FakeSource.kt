@@ -99,6 +99,8 @@ enum class Breakage(
     val reads: Boolean = false,
     /** Broken in what its health says of its problems (revision 11, §8): met by a fake with `problems`. */
     val problems: Boolean = false,
+    /** Broken in its first read of its titles (revision 11, §6.1): met by a fake still [reading]. */
+    val reading: Boolean = false,
 ) {
     HANDSHAKE_NEEDS_TOKEN("handshake-needs-token", "handshake.answers", "the handshake asks for a token"),
     HANDSHAKE_NO_REVISION("handshake-no-revision", "handshake.answers", "the handshake leaves out revision"),
@@ -231,15 +233,23 @@ enum class Breakage(
     PROBLEM_TWICE("problem-twice", "health.problems", "its health has the same problem's id twice", problems = true),
     PROBLEMS_FINE("problems-fine", "health.problems", "its health is fine, with problems", problems = true),
     PROBLEM_PAGE_GONE("problem-page-gone", "health.problems", "a problem's page isn't there", problems = true),
+    PROBLEM_WITH_ADDRESS("problem-with-address", "health.problems", "a problem's words have a web address", problems = true),
+    SHARED_PROBLEM_DIFFERS("shared-problem-differs", "health.shared-problems", "two of its sources have one problem's id, in other words", problems = true),
     FOLDERS_REVISION_10("folders-revision-10", "health.folders", "its health has folders, and it says revision 10"),
     FOLDERS_OTHER_KIND("folders-other-kind", "health.folders", "its health says its folders are the other kind's"),
     FOLDERS_WITHOUT_ROOT("folders-without-root", "health.folders", "its health's folders leave out the one it paired with"),
+    FOLDERS_ABOVE_ROOT("folders-above-root", "health.folders", "its health names the folder that holds the one it paired with, and not that one"),
+    UNMAPPED_WITHOUT_CHANGE("unmapped-without-change", "health.folders", "its health has a folder it couldn't map, and doesn't say where to change it"),
     SKIP_HOLDS_TITLES("skip-holds-titles", "health.folders", "it says to skip a folder that holds its titles'"),
     FIRST_FOLDER_ONLY("first-folder-only", "pairing.folders", "refusing folders Couchdog doesn't have, it names only the first"),
+    FOLDERS_NOT_SAID("folders-not-said", "pairing.folders", "refusing folders Couchdog doesn't have, its words name none"),
+    NAMES_FOLDERS_HAD("names-folders-had", "pairing.folders-had", "refusing folders Couchdog doesn't have, it names the ones it has too"),
     FOLDERS_BEFORE_CODE("folders-before-code", "pairing.folders-after-code", "it names its folders to a request with a wrong code"),
     NO_FOLDERS_CALL("no-folders-call", "folders.call", "its health has folders, and it doesn't take POST /couchdog/v1/folders"),
     FOLDERS_CALL_IGNORED("folders-call-ignored", "folders.call", "told Couchdog's folders, it answers the ones it paired with whatever they are"),
-    READING_PAST_TOTAL("reading-past-total", "health.reading", "its first read has looked at more than there are"),
+    READING_PAST_TOTAL("reading-past-total", "health.reading", "its first read has looked at more than there are", reading = true),
+    READING_LIST_ENDS("reading-list-ends", "titles.all", "still reading its titles, its list of them ends, as if that were all", reading = true),
+    READING_NOT_FOUND("reading-not-found", "title.not-found", "still reading its titles, one it hasn't read is not_found", reading = true),
 }
 
 /**
@@ -302,6 +312,12 @@ class FakeSource(
     private val problems: Boolean = false,
     /** It's reading its titles for the first time (revision 11, §8). Not a breakage. */
     private val reading: Boolean = false,
+    /** A folder of its own that it couldn't map into Couchdog's space, in its health and its refusals (revision 11, §5). Not a breakage. */
+    private val unmapped: String? = null,
+    /** Where its problems are put right (§8). */
+    private val fixPage: String = "/fix",
+    /** Where that page sends whoever opens it, when it does: its sign-in, on a site of its own. Not a breakage. */
+    private val fixRedirect: String? = null,
 ) {
     private fun broken(b: Breakage) = b in breakages
 
@@ -466,7 +482,7 @@ class FakeSource(
         // Its pairing page on a port of its own, plain HTTP, at the same host.
         val pageServer = if (pageOwnPort) {
             embeddedServer(Netty, configure = { connector { this.port = 0; this.host = this@FakeSource.host } }) {
-                routing { get("/") { showPage(call) }; get("/fix") { call.respondText(FIX_PAGE, ContentType.Text.Html) } }
+                routing { get("/") { showPage(call) }; get("/fix") { showFix(call) } }
             }.also { it.start(wait = false) }
         } else {
             null
@@ -548,7 +564,7 @@ class FakeSource(
         // Its pairing page (§5), the code shown to whoever reaches it: in the kit's tests, only ever from this machine.
         get("/") { showPage(call) }
         // Where its problems' and folders' pages are (§8): a page that changes nothing by being opened.
-        get("/fix") { call.respondText(FIX_PAGE, ContentType.Text.Html) }
+        get("/fix") { showFix(call) }
         get("/couchdog/v1/update") {
             if (update == null || !paired(call) && !broken(Breakage.UPDATE_GET_NO_TOKEN)) return@get call.error(if (update == null) 404 else 401, if (update == null) "not_found" else "unauthorized")
             call.json(updateNow())
@@ -640,7 +656,7 @@ class FakeSource(
                     // Its events read, no delivery of its can fail (§8).
                     val reaches = if (read) !broken(Breakage.READ_UNREACHED) else synchronized(lock) { stream.reaches }
                     call.json(buildJsonObject {
-                        val wrong = if (problems) problemsOf() else emptyList()
+                        val wrong = if (problems) problemsOf(s) else emptyList()
                         put("state", if (needsSetup) "needs_setup" else if (wrong.isEmpty() || broken(Breakage.PROBLEMS_FINE)) "fine" else "problems")
                         val said = wrong.map { it.string("said")!! }.distinct().drop(if (broken(Breakage.PROBLEM_NOT_SAID)) 1 else 0) +
                             listOfNotNull("Something else.".takeIf { broken(Breakage.SAID_NOT_A_PROBLEM) }, NEEDS_ACCOUNT.takeIf { needsSetup && wrong.isEmpty() })
@@ -648,7 +664,7 @@ class FakeSource(
                         // Its problems, folders and first read are revision 11's (§8).
                         if (wrong.isNotEmpty() && (says >= 11 || broken(Breakage.PROBLEMS_REVISION_10))) put("problems", JsonArray(wrong))
                         if (!s.stream && (says >= 11 || broken(Breakage.FOLDERS_REVISION_10))) put("folders", foldersInUse(s))
-                        if (says >= 11 && (reading || broken(Breakage.READING_PAST_TOTAL))) putJsonObject("reading") {
+                        if (says >= 11 && reading) putJsonObject("reading") {
                             put("done", if (broken(Breakage.READING_PAST_TOTAL)) 5001 else 1200)
                             put("total", 5000)
                         }
@@ -1097,9 +1113,16 @@ class FakeSource(
             }
             val roots = request.getValue("space").jsonObject.getValue("roots").jsonArray.map { it.jsonPrimitive.content }
             val outside = keys.mapNotNull { sources[it] }.filter { s -> s.root != null && !insideRoots(s.root, roots) }
-            if (outside.isNotEmpty() && !broken(Breakage.PATH_MISMATCH_IGNORED)) {
-                if (says >= 11) missing = folders(if (broken(Breakage.FIRST_FOLDER_ONLY)) outside.take(1) else outside)
-                return@synchronized Triple(409, "path_mismatch", "Couchdog doesn't have ${outside.joinToString(" or ") { it.root!! }}")
+            if (outside.isNotEmpty() && !broken(Breakage.PATH_MISMATCH_IGNORED) && !broken(Breakage.TOKEN_AT_CUT)) {
+                if (says >= 11) missing = folders(
+                    when {
+                        broken(Breakage.FIRST_FOLDER_ONLY) -> outside.take(1)
+                        broken(Breakage.NAMES_FOLDERS_HAD) -> keys.mapNotNull { sources[it] }.filter { it.root != null }
+                        else -> outside
+                    },
+                )
+                val named = outside.map { it.root!! } + listOfNotNull(unmapped)
+                return@synchronized Triple(409, "path_mismatch", if (broken(Breakage.FOLDERS_NOT_SAID)) "No." else "Couchdog doesn't have ${named.joinToString(" or ")}")
             }
             val adopting = asks.filter { it["adopt"]?.jsonPrimitive?.contentOrNull == "true" }
             if (adopting.isNotEmpty()) {
@@ -1159,30 +1182,43 @@ class FakeSource(
 
     /** [these] sources' folders, what Couchdog should skip, and where they're changed. */
     private fun folders(these: List<Source>, root: (Source) -> String = { it.root!! }, kind: (Source) -> String = { it.kind }) = buildJsonObject {
-        putJsonArray("titles") { these.forEach { s -> add(buildJsonObject { put("kind", kind(s)); put("path", root(s)) }) } }
+        val own = unmapped ?: "/downloads/films".takeIf { broken(Breakage.UNMAPPED_WITHOUT_CHANGE) }
+        putJsonArray("titles") {
+            these.forEach { s -> add(buildJsonObject { put("kind", kind(s)); put("path", root(s)) }) }
+            own?.let { path -> these.firstOrNull()?.let { s -> add(buildJsonObject { put("kind", kind(s)); put("path", path); put("unmapped", true) }) } }
+        }
         putJsonArray("skip") { add(JsonPrimitive(if (broken(Breakage.SKIP_HOLDS_TITLES)) "/data" else "/data/fake-downloads")) }
-        putJsonObject("change") { put("page", "/fix") }
+        if (!broken(Breakage.UNMAPPED_WITHOUT_CHANGE)) putJsonObject("change") { put("page", "/fix") }
     }
 
     private fun foldersInUse(s: Source) = folders(
         listOf(s),
-        root = { if (broken(Breakage.FOLDERS_WITHOUT_ROOT)) "/data/other" else it.root!! },
+        root = { if (broken(Breakage.FOLDERS_WITHOUT_ROOT)) "/data/other" else if (broken(Breakage.FOLDERS_ABOVE_ROOT)) "/data" else it.root!! },
         kind = { if (!broken(Breakage.FOLDERS_OTHER_KIND)) it.kind else if (it.kind == "show") "movie" else "show" },
     )
 
     /** What's wrong, the same in each of its sources: when it [needsSetup], the account it needs too. */
-    private fun problemsOf(): List<JsonObject> = buildList {
+    private fun problemsOf(s: Source): List<JsonObject> = buildList {
         fun problem(id: String, said: String, page: String? = null, retrying: Boolean = false) = buildJsonObject {
             put("id", id)
             put("said", said)
             if (retrying) put("retrying", true)
             page?.let { putJsonObject("action") { put("label", "Put it right"); put("page", it) } }
         }
-        if (needsSetup) add(problem("account", NEEDS_ACCOUNT, "/fix"))
-        add(problem("disk-low", "Almost out of space: 52 GB left.", if (broken(Breakage.PROBLEM_PAGE_GONE)) "/gone" else "/fix"))
+        if (needsSetup) add(problem("account", NEEDS_ACCOUNT, fixPage))
+        val disk = when {
+            broken(Breakage.PROBLEM_WITH_ADDRESS) -> "Almost out of space: see https://fake.example/space."
+            broken(Breakage.SHARED_PROBLEM_DIFFERS) && s.kind == "movie" -> "The films' disk is almost full."
+            else -> "Almost out of space: 52 GB left."
+        }
+        add(problem("disk-low", disk, if (broken(Breakage.PROBLEM_PAGE_GONE)) "/gone" else fixPage))
         add(problem("index-away", "The index didn't answer. Trying again in 3 minutes.", retrying = true))
         if (broken(Breakage.PROBLEM_TWICE)) add(first())
     }
+
+    /** The page its problems and folders name (§8): it changes nothing by being opened. */
+    private suspend fun showFix(call: ApplicationCall) =
+        if (fixRedirect != null) call.respondRedirect(fixRedirect) else call.respondText(FIX_PAGE, ContentType.Text.Html)
 
     private fun renewCode() {
         code = newCode()
@@ -1456,9 +1492,12 @@ class FakeSource(
         if (asked > MAX_LIMIT && broken(Breakage.LIMIT_REFUSED)) return call.error(400, "bad_request", "limit is at most 1000")
         val limit = if (broken(Breakage.LIMIT_IGNORED)) Int.MAX_VALUE else asked.coerceIn(1, MAX_LIMIT)
         val rest = s.titles.filter { it.id > after }
+        // Still reading them, its list never ends (§6.1): after what it has found, it's not ready.
+        val unfinished = reading && says >= 11 && !broken(Breakage.READING_LIST_ENDS)
+        if (unfinished && rest.isEmpty()) return call.error(503, "not_ready", "Still reading its titles")
         val page = rest.take(limit)
         val next = when {
-            rest.size <= limit -> null
+            rest.size <= limit -> if (unfinished) page.last().id else null
             broken(Breakage.PAGES_GO_BACK) -> after
             broken(Breakage.PAGES_SKIP) -> rest[limit].id
             else -> page.last().id
@@ -1483,7 +1522,9 @@ class FakeSource(
         val id = call.parameters["id"]?.toIntOrNull()
         val t = s.titles.firstOrNull { it.id == id }
         if (t == null) {
-            if (broken(Breakage.NOT_FOUND_EMPTY)) call.json(JsonObject(emptyMap())) else call.error(404, "not_found", "No such title")
+            if (broken(Breakage.NOT_FOUND_EMPTY)) call.json(JsonObject(emptyMap()))
+            else if (reading && says >= 11 && !broken(Breakage.READING_NOT_FOUND)) call.error(503, "not_ready", "Still reading its titles")
+            else call.error(404, "not_found", "No such title")
         }
         return t
     }

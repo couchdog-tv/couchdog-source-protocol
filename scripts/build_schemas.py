@@ -45,6 +45,16 @@ KEY = {"type": "string", "pattern": "^[a-z0-9-]+$"}
 PAGE = {"type": "string", "pattern": r"^/([!-.0-\[\]-~][!-\[\]-~]*)?$"}
 
 
+def plain(longest):
+    """Text shown as it is (revision 11, SPEC §5, §8): no control characters, and none that turn its direction round."""
+    unseen = "[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]"
+    return {"type": "string", "minLength": 1, "maxLength": longest, "not": {"pattern": unseen}}
+
+
+# A page an action or a folder's change opens (revision 11, SPEC §8).
+ACTION_PAGE = {**PAGE, "maxLength": 2000}
+
+
 # Seasons asked for: their numbers, or (revision 2) "all", every regular season the catalogue lists now.
 SEASONS = {"oneOf": [{"type": "array", "items": {"type": "integer", "minimum": 0}, "uniqueItems": True}, {"const": "all"}]}
 
@@ -134,16 +144,16 @@ types = {
                   # With gone, from GET events (revision 6, SPEC §7): the first event the stream still keeps.
                   "from": SEQ,
                   # With path_mismatch (revision 11, SPEC §5): every folder Couchdog doesn't have.
-                  "folders": t("Folders")}, ["error"]),
+                  "folders": {**t("Folders"), "properties": {"titles": {"minItems": 1}}}}, ["error"]),
     # The connector's folders (revision 11, SPEC §5, §8): those its titles are in, those holding what isn't a title, and
-    # how someone changes them in the connector.
-    "Folder": obj({"kind": t("Kind"), "path": S1}, ["kind", "path"]),
-    "Folders": obj({"titles": arr(t("Folder"), minItems=1), "skip": arr(S1),
-                    "change": {**obj({"page": PAGE, "said": S1}), "anyOf": [{"required": ["page"]}, {"required": ["said"]}]}},
+    # how someone changes them in the connector. An unmapped one is the connector's own view, not in Couchdog's space.
+    "Folder": obj({"kind": t("Kind"), "path": plain(4096), "unmapped": B}, ["kind", "path"]),
+    "Folders": obj({"titles": arr(t("Folder"), maxItems=200), "skip": arr(plain(4096), maxItems=200),
+                    "change": {**obj({"page": ACTION_PAGE, "said": plain(500)}), "anyOf": [{"required": ["page"]}, {"required": ["said"]}]}},
                    ["titles"]),
     # Something wrong, and where it's put right (revision 11, SPEC §8).
-    "Problem": obj({"id": KEY, "said": S1, "retrying": B,
-                    "action": obj({"label": {"type": "string", "minLength": 1, "maxLength": 40}, "page": PAGE}, ["label", "page"])},
+    "Problem": obj({"id": {**KEY, "maxLength": 64}, "said": plain(500), "retrying": B,
+                    "action": obj({"label": plain(40), "page": ACTION_PAGE}, ["label", "page"])},
                    ["id", "said"]),
 }
 
@@ -223,7 +233,7 @@ calls = {
     "Health": obj({"state": enum("fine", "problems", "cannot_tell", "needs_setup"), "said": arr(S1), "reachesCouchdog": B,
                    "eventsSent": {"type": "object", "additionalProperties": N0},
                    # Revision 11 (SPEC §8): its problems with what to do about each, its folders, and its first read.
-                   "problems": arr(t("Problem")), "folders": t("Folders"),
+                   "problems": arr(t("Problem"), maxItems=50), "folders": t("Folders"),
                    "reading": obj({"done": N0, "total": N0}, ["done"])}, ["state"]),
     # POST /couchdog/v1/folders (revision 11, SPEC §5): Couchdog's folders as they are now, and each source's among them.
     "FoldersRequest": obj({"space": {"$ref": "pairing.json#/$defs/Space"}}, ["space"]),

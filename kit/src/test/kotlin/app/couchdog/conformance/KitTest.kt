@@ -45,13 +45,16 @@ class KitTest {
         progressWithoutItems: Boolean = false,
         problems: Boolean = false,
         reading: Boolean = false,
+        unmapped: String? = null,
+        fixPage: String = "/fix",
+        fixRedirect: String? = null,
     ) = FakeSource(
         breakages, slow = 3.seconds, streams = streams, library = library, revision = revision,
         retry = 50.milliseconds, pruned = pruned, eventsAge = eventsAge, playHeaders = playHeaders, showsPlayable = showsPlayable,
         needsSetup = needsSetup, update = update, behind = behind, updateTakes = 300.milliseconds, restartTakes = 200.milliseconds,
         downloadStartsAgain = downloadStartsAgain, cannotReadReleases = cannotReadReleases, pageSignIn = pageSignIn, pageOwnPort = pageOwnPort,
         events = events, eachVisitor = eachVisitor, progressWithoutItems = progressWithoutItems,
-        problems = problems, reading = reading,
+        problems = problems, reading = reading, unmapped = unmapped, fixPage = fixPage, fixRedirect = fixRedirect,
     )
 
     /** A run that may ask the connector to update itself (§9). */
@@ -116,7 +119,7 @@ class KitTest {
             "shows.actions.unsupported", "films.actions.unsupported-first", "shows.actions.forbidden-first", "films.actions.not-found", "shows.idempotency.repeat", "films.idempotency.conflict",
             "shows.idempotency.concurrent", "films.act.get", "films.act.get.claim", "shows.act.get.claim", "films.act.get.repeat", "shows.act.get.again", "shows.act.search",
             "shows.act.rename", "shows.act.choose", "shows.act.get.all", "shows.act.get.future", "shows.actions.future", "films.actions.future", "films.act.quality", "shows.act.stop", "films.act.stop", "films.act.delete", "films.act.delete.downloads",
-            "pairing.folders", "pairing.folders-after-code", "shows.health.folders", "films.health.folders", "folders.call",
+            "pairing.folders", "pairing.folders-after-code", "pairing.folders-had", "shows.health.folders", "films.health.folders", "folders.call",
             "handshake.update", "update.no-token", "update.get", "update.consistent")) {
             assertEquals(listOf(Outcome.PASS), report.outcome(id), id)
         }
@@ -400,7 +403,35 @@ class KitTest {
             val report = run(fake(problems = true, needsSetup = needsSetup))
             assertEquals(0, report.failed, report.results.filter { it.outcome == Outcome.FAIL }.toString())
             assertEquals(listOf(Outcome.PASS), report.outcome("films.health.problems"))
+            assertEquals(listOf(Outcome.PASS), report.outcome("health.shared-problems"))
         }
+    }
+
+    @Test
+    fun `a connector still reading its titles passes, its list of them never ending`() {
+        val report = run(fake(reading = true), options = noActing)
+        assertEquals(0, report.failed, report.results.filter { it.outcome == Outcome.FAIL }.toString())
+        for (id in listOf("films.titles.all", "shows.titles.pages", "films.titles.limit", "films.title.not-found", "shows.episodes", "films.health.reading")) {
+            assertEquals(listOf(Outcome.PASS), report.outcome(id), id)
+        }
+    }
+
+    @Test
+    fun `a folder it couldn't map, and says so, passes beside those it could`() {
+        val report = run(fake(unmapped = "/downloads/films"))
+        assertEquals(0, report.failed, report.results.filter { it.outcome == Outcome.FAIL }.toString())
+        for (id in listOf("pairing.folders", "pairing.folders-had", "films.health.folders")) assertEquals(listOf(Outcome.PASS), report.outcome(id), id)
+    }
+
+    @Test
+    fun `a problem's page is opened whatever characters the spec lets it have, and may ask for its sign-in on another site`() {
+        for (page in listOf("/fix?a=x|y", "/fix?q={id}", "/fix?a=100%", "/fix?a=%7Cb", "/fix#a#b")) {
+            val report = run(fake(problems = true, fixPage = page), options = noActing)
+            assertEquals(listOf(Outcome.PASS), report.outcome("films.health.problems"), page)
+        }
+        assertEquals("/fix?a=x%7Cy&b=%25&c=%7C", asRequested("/fix?a=x|y&b=%&c=%7C#d#e"))
+        val away = run(fake(problems = true, fixRedirect = "https://sign-in.example/"), options = noActing)
+        assertEquals(listOf(Outcome.PASS), away.outcome("films.health.problems"))
     }
 
     @Test
@@ -408,7 +439,7 @@ class KitTest {
         val report = run(fake(streams = true, library = false, reading = true), options = noActing)
         assertEquals(0, report.failed, report.results.filter { it.outcome == Outcome.FAIL }.toString())
         assertEquals(listOf(Outcome.PASS), report.outcome("stream-films.health.reading"))
-        for (id in listOf("stream-films.health.folders", "pairing.folders", "pairing.folders-after-code", "folders.call")) {
+        for (id in listOf("stream-films.health.folders", "pairing.folders", "pairing.folders-after-code", "pairing.folders-had", "folders.call")) {
             assertEquals(listOf(Outcome.SKIP), report.outcome(id), id)
         }
     }
@@ -557,12 +588,13 @@ class KitTest {
             breakage.streams -> fake(setOf(breakage), streams = true, library = false)
             breakage.reads -> reader(setOf(breakage))
             breakage.problems -> fake(setOf(breakage), problems = true)
+            breakage.reading -> fake(setOf(breakage), reading = true)
             // A gone comes only from events it no longer keeps.
             breakage == Breakage.GONE_WITHOUT_FROM -> fake(setOf(breakage), pruned = 30, eventsAge = 8.days)
             else -> fake(setOf(breakage))
         }
         val options = when {
-            breakage.streams -> noActing
+            breakage.streams || breakage.reading -> noActing
             breakage.updates -> updating
             else -> { it -> it }
         }

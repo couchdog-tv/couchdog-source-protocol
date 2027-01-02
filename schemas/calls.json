@@ -245,7 +245,8 @@
           "type": "array",
           "items": {
             "$ref": "types.json#/$defs/Problem"
-          }
+          },
+          "maxItems": 50
         },
         "folders": {
           "$ref": "types.json#/$defs/Folders"

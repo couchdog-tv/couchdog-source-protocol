@@ -110,9 +110,9 @@ a connector is recognised on the network. It says nothing secret. Answer: `hands
   and an `action` that opens the page where it's put right (§8); the connector's `folders`, every one missing in a
   `path_mismatch` and those in use in health, with what Couchdog should skip (§5); `POST /couchdog/v1/folders`, by which
   Couchdog tells a paired connector its folders have changed (§5); and `reading`, how far a source's first read of its
-  titles has got (§8). Of a connector written to it, it asks that `needs_setup` is said whatever else is wrong (§8). A
-  Couchdog before revision 11 ignores the new fields (§1), never makes the call, and goes by `said` as before, which
-  still says everything.
+  titles has got (§8). Of a connector written to it, it asks that `needs_setup` is said whatever else is wrong (§8), and
+  that a list of titles it's still reading never looks whole (§6.1). A Couchdog before revision 11 ignores the new
+  fields (§1), never makes the call, and goes by `said` as before, which still says everything.
 - **Older Couchdogs**: a Couchdog names in its pairing request only the sources it will use, and the connector answers
   only those (§5). A revision-1 Couchdog never names a stream source (a `gives` it doesn't know isn't used, §1), so it
   never sees `"roots": []`.
@@ -308,20 +308,32 @@ Rules:
   - `titles`: **every** folder Couchdog doesn't have, for the sources the request names, each with the `kind` of the
     source that puts titles there (a folder two kinds share is there twice). In health (§8) it's every folder the
     source uses, whether Couchdog has it or not.
-  - `skip`: folders holding what isn't a title to watch: downloads still under way, the connector's own recycle bin.
-    Couchdog never shows anything in them, even when it plays from a folder they're in (a whole drive). They're sent
-    wherever they are, as Couchdog's folders can change. Couchdog ignores one that is, or holds, a folder of its own or
-    one a source keeps titles in, so a mistake here never hides a library.
+  - **`unmapped: true`** on a folder says its path is the connector's own view (a container's), which it couldn't map
+    into Couchdog's space. The same path can be another folder where Couchdog runs, so Couchdog shows one only as the
+    connector's words: it never offers to add it, opens it or compares it with a folder of its own, and says where to
+    change it in the connector instead (`change`, which a connector sends with one). Every other path here is in
+    Couchdog's space, as everywhere.
+  - `skip`: folders **the connector itself writes to**, holding what isn't a title to watch: its downloads still under
+    way, its own recycle bin. Never a folder of the household's, whatever is in it: only what the connector puts there
+    is hidden. Couchdog shows nothing in them, even when it plays from a folder they're in (a whole drive). They're sent
+    wherever they are, as Couchdog's folders can change; one the connector can't map is left out. Couchdog ignores one
+    that is a drive's or a share's root, or that is, or holds, a folder of its own or one any source keeps titles in. It
+    shows its owner what it skips and for which connector, goes on skipping it while the connector doesn't answer, and
+    stops when it's unpaired.
   - `change`: how someone changes these folders in the connector, for whoever would rather do that than add them to
     Couchdog. `page` is a page of the connector's that can, as an action's is (§8); `said`, one plain sentence on where
     it's done when no page can ("Run Example connector's Setup again."). At least one of the two.
   - **Only after the right code**: a request whose code is wrong or expired is refused for that, and names no folder.
-  - Paths are in Couchdog's space, as everywhere. One the connector can't map into it, since Couchdog doesn't have it
-    (a container's own view), is sent as the connector sees it.
+  - Only folders Couchdog doesn't have are named in a refusal, and at least one is.
   - `said` names every folder too, for a Couchdog before revision 11.
   - **Couchdog's side**: a folder named here is only a name. Couchdog adds none by itself: its owner does, having been
-    shown them, and Couchdog judges each as it would one typed in. It doesn't open a network path (`\\nas\media`) a
-    connector named until then, as opening one can send the machine's sign-in to whoever is there.
+    shown them, and Couchdog judges each as it would one typed in. It doesn't open a network path a connector named
+    until then, as opening one can send the machine's sign-in to whoever is there: any path that starts with two slashes,
+    of either kind (`\\nas\media`, `//nas/media`, `\\?\UNC\nas\media`). Nobody approves a `skip`, so Couchdog never opens
+    one: it only compares it, as text, with the paths it has.
+  - **Limits**: at most 200 `titles` and 200 to `skip`, a path at most 4096 characters, and `change`'s `said` 500.
+    Couchdog may ignore what's over. One it can't read is left out alone, and the rest is used. Words and paths are
+    plain text, as a problem's are (§8).
 - **When folders change after pairing** (revision 11). Either side can change its folders later, and neither needs a new
   pairing:
   - **The connector's**: its health's `folders` (§8) say what it uses now, and Couchdog compares them with its own. A
@@ -332,11 +344,15 @@ Rules:
     pairing request (`calls.json#/$defs/FoldersRequest`). It takes the place of the space the pairing was made with. The
     answer, `FoldersAnswer`, is each of the pairing's sources with its root folders, as at pairing, but only those
     Couchdog has: one it doesn't is left out, never refused, so here a source that isn't a stream can have none
-    (`"roots": []`). From then on those are the source's roots, on both sides.
+    (`"roots": []`). Couchdog checks them as it does at pairing: one that isn't in its own folders, or that overlaps
+    another source's, isn't used, and it says so. From then on the rest are the source's roots, on both sides.
   - It isn't an action (§6.4): the same again changes nothing, so it needs no key and may be retried. It's answered
     within a read's timeout.
-  - **A connector that sends `folders` in its health has this call**, and Couchdog makes it only to one that does: when
-    Couchdog's folders change, and as it starts.
+  - **A connector that sends `folders` in its health has this call**, and Couchdog makes it only to one that does: as
+    Couchdog starts, and whenever its own folders, or the `titles` in one of its sources' health, aren't what they were
+    at the last call that was answered. So a folder the connector starts using inside one Couchdog already has (`D:\Films 2`,
+    with all of `D:\`) is one of its roots as soon as health says it. A call that isn't answered is made again the next
+    time health is.
 - **Tokens** are sent as `Authorization: Bearer <token>`, at least 32 characters, random. One pair per pairing. The
   connector refuses a call for a `SourceId` its token wasn't paired for (`forbidden`), and Couchdog refuses events for
   one.
@@ -390,6 +406,13 @@ Under `/couchdog/v1/sources/{sourceId}/`. Schemas: `calls.json` (named below by 
 - **`titles` comes in pages**, in order of id: `after` (an id; none for the first page) and `limit` (default 500, at
   most 1000; a larger one is read as 1000). The answer has `next` (the `after` for the next page) while there are
   more.
+- **A list that isn't all there yet never ends** (revision 11). While a source is reading its titles for the first
+  time, or again after losing what it had (health's `reading`, §8), `GET titles` gives those it has found so far, every
+  page with `next`, and the page after the last of them is `not_ready`; with none found yet, the first page is. So no
+  Couchdog takes it as the whole list. One before revision 11 keeps the titles it had, or has none of them until the
+  list ends. One from revision 11 takes the pages it was given: it adds those titles and removes none. Asked for a
+  title it doesn't know (`GET titles/{id}`, and what's under it), a source that's `reading` answers `not_ready`, never
+  `not_found`, as it may be one it hasn't read yet.
 - **`imports`**: each entry is one import (a film, or a show's episode), at the time it came in. `since` is inclusive
   (an import at exactly `since` is in the answer) and `until` exclusive. An import's time never changes, and its entry
   here and its `imported` event (§7) carry the same time, to the millisecond: however each is written (§1), they read
@@ -748,34 +771,46 @@ on:
 - **`id`** names the problem, in lowercase letters, digits and dashes, and is the connector's own. It's the same for as
   long as the problem lasts and each time it comes back, across restarts, whatever its words say by then: no count, time
   or name of a title in it. Couchdog tells a problem apart by its connector and `id`, so **one that two sources share
-  (the disk both use) has one `id` in both**, and is shown once. An `id` is in one answer once.
+  (the disk both use) has one `id` in both**, with the same words and `action`, and is shown once. An `id` is in one
+  answer once.
 - **`said`** is for whoever runs Couchdog: what's wrong, in plain words, with no web address (`action` is where to go)
-  and nothing meant for a log.
+  and nothing meant for a log. It's at most 500 characters.
+- **Plain text**: `said` and `label` here, and the words and paths in `folders`, are shown as they are, never as markup
+  or a link, and have no control characters and none that change the direction of text.
 - **`retrying`**: the connector is putting it right by itself and nobody need do anything. Couchdog says so quietly,
   and notifies nobody. Once it has gone on long enough that someone should look, the connector leaves `retrying` out,
   the `id` the same.
 - **`action`**: where it's put right, as a button. `label` is what the button says, a few words (at most 40 characters:
   "Add accounts", "Sign in again"). `page` is a path on the connector's own pages, under the rule `pairing`'s `page`
-  has (§5), and it's put together the same way, with `pairing`'s `port` and `tls`: never a whole address, so a connector
-  can't send anyone elsewhere from inside Couchdog (its page can link on). **Opening it changes nothing by itself**, it
-  answers as a page does, and behind a sign-in it asks for that by a redirect or `401` and then goes on to the page
-  asked for. Without an `action`, Couchdog can offer the connector's page instead.
+  has (§5), and it's put together the same way, with `pairing`'s `port` and `tls`: never a whole address, so Couchdog's
+  link always goes to the connector's own host. What's there is the connector's: its page can link on, but **never
+  redirects to another site**, except to its sign-in. Couchdog gives no link where the address put together is its own.
+  **Opening it changes nothing by itself**, it answers as a page does, and behind a sign-in it asks for that by a
+  redirect or `401` and then goes on to the page asked for. Without an `action`, Couchdog can offer the connector's page
+  instead.
 - **What Couchdog does** (so a connector knows what to expect): it lists them for whoever manages Couchdog, and notifies
-  them once of one that lasts 15 minutes, unless it's `retrying` or the source `needs_setup`.
+  them once of one that lasts 15 minutes, unless it's `retrying`, or the source `needs_setup` and has never worked.
+  Setting up is quiet only until then: a source has worked once its `state` has been `fine` or `problems` since it was
+  paired. After that, what it needs again (an account that lapsed) is a problem as any other, and so is what's beside
+  it. One that's never set up stays on the list, and nobody is notified.
+- **Limits**: at most 50 `problems`, an `id` at most 64 characters, a `page` 2000. Couchdog may cut what's over, and
+  leaves out alone a problem it can't read: the rest, and the rest of the health, are used.
 - **`needs_setup` is said whatever else is wrong**, from revision 11: a source that can't do its job until it's given
   something says `needs_setup`, its other problems beside that one in `problems`, never `problems` in its place.
 
 **Folders** (revision 11). `folders` has the shape a `path_mismatch`'s has (§5). Its `titles` are all the source uses
-now: each it puts titles in or keeps them in, among them every root it answered with, and one it's been set to use next.
-Each has the source's own `kind`. A source that sends `folders` sends it in every answer, whatever its `state`. A stream
-source (§6.7) has none.
+now: each it puts titles in or keeps them in, among them every root it answered with and still uses, each named as
+itself and never by a folder that holds it, and one it's been set to use next. Each has the source's own `kind`. A
+source that sends `folders` sends it in every answer, whatever its `state`: while its own app doesn't answer, those it
+last knew, and with no folder left, `"titles": []`. A stream source (§6.7) has no `folders`.
 
 **How far a first read has got** (revision 11). `reading`, `{done, total?}`, is there while a source is reading what it
 has for the first time (just installed, its data lost), and gone once it has read it all: a later read, with what the
 last one found still there, doesn't say it. `done` is how many it has looked at, whether or not each turned out to be
 one it offers, and `total` how many there are to look at, once it knows. `state` is what it would be without it.
-Meanwhile `GET titles` answers what it has found so far, and more come as anything new does (§7), so a household can
-pair, and watch what's there, before it's done. Couchdog takes nothing as missing from a source that's `reading`.
+Meanwhile `GET titles` gives what it has found so far, in a list that never ends (§6.1), and more come as anything new
+does (§7), so a household can pair, and watch what's there, before it's done. Couchdog takes nothing as missing from a
+source that's `reading`, and reads the list again once it isn't.
 
 ## 9. Updating a connector (revision 4)
 

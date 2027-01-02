@@ -1,0 +1,24 @@
+{
+ "$schema": "calls.json#/$defs/Health",
+ "state": "problems",
+ "said": [
+  "It has no folder to put shows in."
+ ],
+ "problems": [
+  {
+   "id": "no-folder",
+   "said": "It has no folder to put shows in.",
+   "action": {
+    "label": "Choose a folder",
+    "page": "/folders"
+   }
+  }
+ ],
+ "folders": {
+  "titles": [],
+  "change": {
+   "page": "/folders"
+  }
+ },
+ "reachesCouchdog": true
+}
